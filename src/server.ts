@@ -1,9 +1,9 @@
 // MCP tool surface.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { Reader, ToolError, shapeItem, listArgs, STATUSES, type Runner } from './reads.js';
+import { Reader, ToolError, listArgs, STATUSES, type Runner } from './reads.js';
 import { Signer, type ActionInput } from './plan.js';
-import { redact, InputError, untrusted, assertEventId, wrap } from './safety.js';
+import { redact, InputError, assertEventId, shape, hexId } from './safety.js';
 import { run } from './run.js';
 import type { Config } from './config.js';
 import type { Pool } from './nostr.js';
@@ -39,7 +39,7 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
       const { out, meta } = await reader.ngit(r, 'repo', [], f);
       const t = await reader.trust(r);
       const d = unwrap(out) as Json;
-      return { ...d, description: untrusted(String(d.description ?? ''), String(d.selected_maintainer ?? ''), t), _meta: meta };
+      return { ...(shape(d, String(d.selected_maintainer ?? ''), t) as Json), _meta: meta };
     }));
 
   for (const kind of ['pr', 'issue'] as const) {
@@ -48,13 +48,13 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
         const r = reader.ref(rp);
         const [{ out, meta }, t] = await Promise.all([reader.ngit(r, `${kind} list`, listArgs(status, label), f), reader.trust(r)]);
         const items = (unwrap(out) as Json[]).filter((i) => !author || i.author === author);
-        return { items: items.map((i) => shapeItem(i as never, t)), count: items.length, _meta: meta };
+        return { items: shape(items, '', t), count: items.length, _meta: meta };
       }));
     server.registerTool(`ngit_${kind}_get`, { description: `One ${kind} with its comment thread${kind === 'pr' ? ' and CI' : ''}.`, inputSchema: { repo, id: z.string().describe('nevent1... or 64-hex'), fresh }, annotations: RO },
       ({ repo: rp, id, fresh: f }) => guard(async () => {
         const r = reader.ref(rp);
         const [{ out, meta }, t] = await Promise.all([reader.ngit(r, `${kind} view`, [assertEventId(id), '--comments'], f), reader.trust(r)]);
-        return { ...shapeItem(unwrap(out) as never, t), _meta: meta };
+        return { ...(shape(unwrap(out), '', t) as Json), _meta: meta };
       }));
   }
 
@@ -62,15 +62,15 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
     ({ repo: rp, target, fresh: f }) => guard(async () => {
       const r = reader.ref(rp);
       if (!/^[0-9a-f]{7,64}$/.test(target)) assertEventId(target);
-      const { out, meta } = await reader.ngit(r, 'ci status', [target], f);
-      return { ...(unwrap(out) as Json), _meta: meta };
+      const [{ out, meta }, t] = await Promise.all([reader.ngit(r, 'ci status', [target], f), reader.trust(r)]);
+      return { ...(shape(unwrap(out), '', t) as Json), _meta: meta };
     }));
 
   server.registerTool('ngit_pr_diff', { description: 'The code change of a PR: diffstat + unified diff (merge-base..tip), fetched from its git servers.', inputSchema: { repo, id: z.string(), max_bytes: z.number().int().min(1000).max(2_000_000).optional() }, annotations: RO },
     ({ repo: rp, id, max_bytes }) => guard(async () => {
       const r = reader.ref(rp);
       const [d, t] = await Promise.all([reader.prDiff(r, id, max_bytes), reader.trust(r)]);
-      return { ...d, patch: untrusted(d.patch, d.author, t) };
+      return shape(d, d.author, t);
     }));
 
   server.registerTool('ngit_activity', { description: 'What happened since a time: new PRs/issues, comments, status changes, PR updates (live). Use to watch for replies.', inputSchema: { repo, since: z.number().int().optional().describe('unix seconds; default: last 7 days'), id: z.string().optional().describe('only activity on this PR/issue') }, annotations: RO },
@@ -78,9 +78,9 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
       const r = reader.ref(rp);
       const [idx, t] = await Promise.all([reader.index(r), reader.trust(r)]);
       if (Date.now() / 1000 - idx.lastSync > cfg.maxAgeMs / 1000) await idx.sync();
-      const root = id ? (await import('./safety.js')).hexId(assertEventId(id)) : undefined;
+      const root = id ? hexId(assertEventId(id)) : undefined;
       const ev = idx.activity(since ?? Math.floor(Date.now() / 1000) - 7 * 86400, root);
-      return { events: ev.map((e) => ({ ...e, content: untrusted(e.content, e.author, t), ...(e.subject ? { subject: untrusted(e.subject, e.author, t) } : {}) })), count: ev.length, relays: idx.relays };
+      return { events: shape(ev, '', t), count: ev.length, relays: idx.relays };
     }));
 
   let signer: Signer | undefined;
@@ -105,6 +105,5 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
     server.registerTool('ngit_job', { description: 'Status of a signing job started by ngit_commit.', inputSchema: { job_id: z.string() }, annotations: RO },
       ({ job_id }) => guard(async () => s.job(job_id)));
   }
-  void wrap;
   return { server, reader, signer };
 }

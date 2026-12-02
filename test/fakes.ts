@@ -70,7 +70,7 @@ export function fakeRunner(net: FakeNet, s: Script) {
   const runner = async (bin: string, args: readonly string[], o: RunOpts): Promise<RunResult> => {
     log.push({ bin, args: [...args], env: o.env, cwd: o.cwd });
     if (s.delayMs) await new Promise((r) => setTimeout(r, s.delayMs));
-    if (bin.endsWith('git')) {
+    if (bin === 'git' || bin.endsWith('/git')) {
       if (args[0] === 'rev-parse') return done(`${s.head ?? 'b'.repeat(40)}\n`);
       if (args[0] === 'log') return done(`${'b'.repeat(40)} feat: thing\n`);
       if (args[0] === 'diff') return done(' 1 file changed, 2 insertions(+)\n');

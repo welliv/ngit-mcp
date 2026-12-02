@@ -75,7 +75,8 @@ export function neutralise(s: string): string {
   return s.replace(FENCE_LIKE, '&lt;$1');
 }
 export function wrap(text: string, author: string, role: Role): string {
-  return `${OPEN} author="${npubOf(author)}" role="${role}">${neutralise(text)}${CLOSE}`;
+  const a = /^(npub1[02-9ac-hj-np-z]{58}|[0-9a-f]{64})$/.test(author) ? npubOf(author) : 'unknown';
+  return `${OPEN} author="${a}" role="${role}">${neutralise(text)}${CLOSE}`;
 }
 
 export interface Trust { trusted: Set<string>; maintainers: Set<string>; lockdown: boolean; }
@@ -89,4 +90,19 @@ export function untrusted(text: string | null | undefined, author: string, t: Tr
   const role = roleOf(author, t);
   if (t.lockdown && role === 'other') return '[hidden by lockdown: author is not a maintainer or allow-listed]';
   return wrap(text, author, role);
+}
+
+/** Strings that carry no free text an attacker could use: ids, hashes, enum words. */
+const INERT = /^(?:(?:npub1|nevent1|naddr1|note1)[02-9ac-hj-np-z]{6,}|[0-9a-f]{7,64}|[a-z_]{1,20}|-?\d+(?:\.\d+)?|\d{4}-\d\d-\d\dT[\d:.]+Z?)$/;
+/** Deep-wrap every string in an ngit/relay JSON value (allow-list by FORMAT, not by key,
+ * so fields ngit adds in future are fenced too). Nested objects with an `author` use it. */
+export function shape(v: unknown, author: string, t: Trust): unknown {
+  if (typeof v === 'string') return INERT.test(v) ? v : untrusted(v, author, t);
+  if (Array.isArray(v)) return v.map((x) => shape(x, author, t));
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    const a = typeof o.author === 'string' ? o.author : typeof o.pubkey === 'string' ? o.pubkey : author;
+    return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, shape(x, a, t)]));
+  }
+  return v;
 }

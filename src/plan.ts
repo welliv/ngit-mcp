@@ -163,25 +163,41 @@ export class Signer {
       && (p.idem.tip === undefined || e.tags.some((t) => t[0] === 'c' && t[1] === p.idem.tip)));
   }
 
-  /** Execute a plan. Never retries by itself; a retry is another explicit commit call. */
-  async commit(token: string, waitMs = this.reader.cfg.waitMs): Promise<Record<string, unknown>> {
+  /** Execute a plan. Never retries by itself; a retry is another explicit commit call.
+   * Concurrent calls for one token share a single execution (per-token lock, taken
+   * synchronously before any await — model checking found the race without it). */
+  commit(token: string, waitMs = this.reader.cfg.waitMs): Promise<Record<string, unknown>> {
+    const running = this.entering.get(token);
+    if (running) return running.then(() => this.commit(token, waitMs));
     const p = this.plans.get(token);
-    if (!p || tokenOf(p) !== token) throw new ToolError('invalid_token', 'unknown or tampered plan token; call ngit_plan again');
-    if (this.now() - p.created_at * 1000 > this.reader.cfg.planTtlMs) throw new ToolError('plan_expired', 'plan expired; call ngit_plan again');
+    if (!p || tokenOf(p) !== token) return Promise.reject(new ToolError('invalid_token', 'unknown or tampered plan token; call ngit_plan again'));
     const prev = this.byToken.get(token);
     if (prev?.state === 'running') return this.report(prev, waitMs);
-    if (prev && (prev.state === 'done' || prev.state === 'already_published')) return { ...this.view(prev), note: 'already executed; not run again' };
+    const gate = this.start(token, p, prev);
+    this.entering.set(token, gate.then(() => undefined, () => undefined));
+    return gate.then((job) => this.report(job, waitMs), (e) => { throw e; }).finally(() => this.entering.delete(token));
+  }
+  private entering = new Map<string, Promise<void>>();
+
+  private async start(token: string, p: Plan, prev: Job | undefined): Promise<Job> {
+    if (this.now() - p.created_at * 1000 > this.reader.cfg.planTtlMs) throw new ToolError('plan_expired', 'plan expired; call ngit_plan again');
+    if (prev && (prev.state === 'done' || prev.state === 'already_published')) { prev.warnings.push('already executed; not run again'); return prev; }
     if (prev?.state === 'failed' && !prev.error?.retryable) throw new ToolError('not_retryable', `previous attempt failed with ${prev.error?.code}; make a new plan`);
-    if (p.expect_head && p.checkout) {
+    if (p.expect_head && p.checkout && (this.stepDone.get(token) ?? 0) === 0) {
       const head = await this.git(p.checkout, ['rev-parse', 'HEAD']);
-      if (head !== p.expect_head && (this.stepDone.get(token) ?? 0) === 0) throw new ToolError('plan_stale', `checkout HEAD moved (${head.slice(0, 12)} != planned ${p.expect_head.slice(0, 12)}); make a new plan`);
+      if (head !== p.expect_head) throw new ToolError('plan_stale', `checkout HEAD moved (${head.slice(0, 12)} != planned ${p.expect_head.slice(0, 12)}); make a new plan`);
+    }
+    // Before ANY retry the relays must conclusively say "not published". If they cannot
+    // be reached we refuse: absence of evidence is not evidence of absence.
+    let found: NEvent | undefined;
+    try { found = await this.reconcile(p); } catch (e) {
+      if (prev) throw new ToolError('reconcile_inconclusive', `cannot confirm on relays whether the previous attempt was published (${(e as Error).message}); try again when relays are reachable`, true);
     }
     const job: Job = { id: randomUUID(), token, state: 'running', attempt: (prev?.attempt ?? 0) + 1, started: this.now(), outcomes: [], warnings: [], done: Promise.resolve() };
     this.jobs.set(job.id, job); this.byToken.set(token, job);
+    if (found) { job.state = 'already_published'; job.finished = this.now(); job.warnings.push(`found matching event ${nip19.neventEncode({ id: found.id })} on relays; not publishing again`); return job; }
     job.done = (async () => {
       try {
-        const found = await this.reconcile(p).catch(() => undefined);
-        if (found) { job.state = 'already_published'; job.warnings.push(`found matching event ${nip19.neventEncode({ id: found.id })} on relays; not publishing again`); return; }
         for (let i = this.stepDone.get(token) ?? 0; i < p.steps.length; i++) {
           const s = p.steps[i]!;
           this.executions.push({ token, argv: [s.bin, ...s.args] });
@@ -199,7 +215,7 @@ export class Signer {
         this.reader.cache.invalidate(`${p.repo_key}|`);
       }
     })();
-    return this.report(job, waitMs);
+    return job;
   }
 
   private async report(job: Job, waitMs: number) {

@@ -7,7 +7,7 @@ import { nip19 } from 'nostr-tools';
 import { run as realRun, readEnv, classify, type RunResult, type RunOpts, type Outcome } from './run.js';
 import { SWRCache } from './cache.js';
 import { parseRepo, RepoIndex, makePool, type Pool, type RepoRef } from './nostr.js';
-import { assertEventId, assertLabel, hexId, untrusted, redact, type Trust, NPUB_RE } from './safety.js';
+import { assertEventId, assertLabel, hexId, redact, type Trust, NPUB_RE } from './safety.js';
 import type { Config } from './config.js';
 
 export type Runner = (bin: string, args: readonly string[], o: RunOpts) => Promise<RunResult>;
@@ -122,26 +122,6 @@ export class Reader {
   close(): void { for (const p of this.indexes.values()) p.then((i) => i.close(), () => {}); this.pool?.close(); }
 }
 
-
-// ---------- result shaping ----------
-type Item = { author?: string; subject?: string; description?: string; labels?: string[]; branch?: string; comments?: Array<{ author?: string; content?: string; [k: string]: unknown }>; [k: string]: unknown };
-
-/** Wrap every attacker-writable string in an item. */
-export function shapeItem(it: Item, t: Trust): Item {
-  const a = it.author ?? '';
-  const out: Item = { ...it };
-  if (typeof it.subject === 'string') out.subject = untrusted(it.subject, a, t)!;
-  if (typeof it.description === 'string') out.description = untrusted(it.description, a, t)!;
-  if (typeof it.branch === 'string') out.branch = untrusted(it.branch, a, t)!;
-  if (Array.isArray(it.labels)) out.labels = it.labels.map((l) => untrusted(String(l), a, t)!);
-  if (Array.isArray(it.comments)) out.comments = it.comments.map((c) => {
-    const ca = String(c.author ?? '');
-    const cc: Record<string, unknown> = { ...c };
-    for (const k of ['content', 'body', 'description', 'text']) if (typeof c[k] === 'string') cc[k] = untrusted(c[k] as string, ca, t);
-    return cc as never;
-  });
-  return out;
-}
 
 export function listArgs(status?: Status[], label?: string): string[] {
   const a: string[] = [];

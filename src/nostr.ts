@@ -81,7 +81,13 @@ export class RepoIndex {
       this.relays = [...new Set(this.relays)].slice(0, 8);
     }
     const s = since ? { since } : {};
-    const tagged = await this.pool.query(this.relays, { '#a': [this.addr], ...s }, this.maxWaitMs);
+    // Probe: the repo announcement must come back, or we cannot trust an empty answer.
+    const [probe, tagged] = await Promise.all([
+      this.pool.query(this.relays, { kinds: [KIND.REPO], authors: [this.ref.pubkey], '#d': [this.ref.identifier], limit: 1 }, this.maxWaitMs),
+      this.pool.query(this.relays, { '#a': [this.addr], ...s }, this.maxWaitMs),
+    ]);
+    if (!probe.length) throw new Error(`no relay answered for ${this.addr} (tried ${this.relays.join(', ')})`);
+    probe.forEach((e) => this.store.add(e));
     let n = 0;
     for (const e of tagged) if (this.store.add(e)) n++;
     const ids = this.roots().map((e) => e.id);
