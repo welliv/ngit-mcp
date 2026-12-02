@@ -53,9 +53,9 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
   }, 60_000);
   afterAll(async () => { await client?.close(); await relay?.close(); });
 
-  it('whoami returns the throwaway npub and no secret', async () => {
-    const r = await call('ngit_whoami', {});
-    expect(r.json.npub).toBe(npub); expect(r.raw).not.toMatch(/nsec1/);
+  it('a plan names the throwaway npub as signer (fresh state dir), with no secret', async () => {
+    const r = await call('ngit_plan', { request: { action: 'issue_create', repo: R, subject: 'never committed', body: 'x' } });
+    expect(r.json.signer, r.raw).toBe(npub); expect(r.raw).not.toMatch(/nsec1/);
   });
 
   let issueId = '';
@@ -68,7 +68,7 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
     expect(c.json.state, c.raw).toBe('done');
     expect(relay.received.filter((e) => e.kind === 1621).length).toBe(1);
     expect(relay.received.length).toBeGreaterThan(before);
-    const l = await call('ngit_issue_list', { repo: R, fresh: true });
+    const l = await call('ngit_list', { type: 'issue', repo: R, fresh: true });
     expect(l.json.count).toBe(1);
     expect(l.json.items[0].subject).toMatch(/^<untrusted author="npub1[^"]+" role="maintainer">e2e: hello<\/untrusted>$/);
     issueId = l.json.items[0].id;
@@ -93,7 +93,7 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
     const c = await call('ngit_commit', { token: p.json.token });
     expect(c.json.state, c.raw).toBe('already_published');
     expect(relay.received.filter((e) => e.kind === 1111 && e.content === 'looks good (dedupe test)').length).toBe(1);
-    const g = await call('ngit_issue_get', { repo: R, id: issueId, fresh: true });
+    const g = await call('ngit_get', { type: 'issue', repo: R, id: issueId, fresh: true });
     expect(JSON.stringify(g.json.comments)).toMatch(/dedupe test/);
     const act = await call('ngit_activity', { repo: R, since: 0, id: issueId });
     expect(act.json.events.some((e: any) => e.kind === 'comment')).toBe(true);
@@ -106,7 +106,7 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
       const c = await call('ngit_commit', { token: p.json.token });
       expect(c.json.state, c.raw).toBe('done');
     }
-    const l = await call('ngit_issue_list', { repo: R, status: ['closed'], fresh: true });
+    const l = await call('ngit_list', { type: 'issue', repo: R, status: ['closed'], fresh: true });
     expect(l.json.items.map((i: any) => i.id)).toContain(issueId);
   }, 90_000);
 
@@ -120,20 +120,20 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
 
   it('nothing in any output contains the throwaway secret', async () => {
     const nsec = nip19.nsecEncode(sk);
-    for (const [n, a] of [['ngit_repo', { repo: R }], ['ngit_issue_list', { repo: R, status: ['open', 'closed'] }], ['ngit_whoami', {}], ['ngit_activity', { repo: R, since: 0 }]] as const) {
+    for (const [n, a] of [['ngit_repo', { repo: R }], ['ngit_list', { type: 'issue', repo: R, status: ['open', 'closed'] }], ['ngit_activity', { repo: R, since: 0 }]] as const) {
       const r = await call(n, a as never); expect(r.raw.includes(nsec)).toBe(false);
     }
   });
 
   it('relay goes down: reads keep the last good data (never an empty list), retries refuse to guess', async () => {
-    const good = await call('ngit_issue_list', { repo: R, status: ['open', 'closed'], fresh: true });
+    const good = await call('ngit_list', { type: 'issue', repo: R, status: ['open', 'closed'], fresh: true });
     expect(good.json.count).toBeGreaterThan(0);
     const p = await call('ngit_plan', { request: { action: 'comment', repo: R, on: 'issue', id: issueId, body: 'during outage' } });
     await relay.close();
-    const down = await call('ngit_issue_list', { repo: R, status: ['open', 'closed'], fresh: true });
+    const down = await call('ngit_list', { type: 'issue', repo: R, status: ['open', 'closed'], fresh: true });
     console.log('relay-down fresh read:', down.raw.slice(0, 400));
     expect(down.isError || down.json.count === good.json.count, down.raw).toBe(true);
-    const cached = await call('ngit_issue_list', { repo: R, status: ['open', 'closed'] });
+    const cached = await call('ngit_list', { type: 'issue', repo: R, status: ['open', 'closed'] });
     expect(cached.json.count).toBe(good.json.count);
     void p;
   }, 90_000);

@@ -106,7 +106,7 @@ describe('SWR cache', () => {
   });
 });
 
-describe('regression: relay outage must never poison the cache (found by the real e2e)', () => {
+describe('I11 / regression: relay outage must never poison the cache (found by the real e2e)', () => {
   it('for any sequence of ok/failed fetches, reads return the last good value once one exists', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.tuple(fc.boolean(), fc.boolean()), { minLength: 1, maxLength: 20 }), async (seq) => {
       let now = 0; const c = new SWRCache<number>(5, () => now);

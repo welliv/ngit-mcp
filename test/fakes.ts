@@ -83,7 +83,7 @@ export function fakeRunner(net: FakeNet, s: Script) {
     if (sub === 'account whoami') return done(JSON.stringify(s.whoami ?? { accounts: [{ npub: SIGNER_NPUB, active: true }] }));
     const r = s.reads?.(sub, a) ?? s.reads?.(String(a[0]), a);
     if (r) return done(r.stdout, r.stderr ?? '', r.code ?? 0);
-    if (['repo'].includes(String(a[0])) || /^(pr|issue) (list|view)$|^ci status$/.test(sub))
+    if (['repo'].includes(String(a[0])) || /^(pr|issue) (list|view)$/.test(sub))
       return done(a[0] === 'repo' ? JSON.stringify({ confirmed_maintainers: [nip19.npubEncode(OWNER)], name: 'demo', description: 'd' }) : sub.endsWith('list') ? '[]' : JSON.stringify({ command_status: 'ok' }));
     if (a[0] === 'pr' && a[1] === 'merge') { lastMerge = hexId(a[2]!); return done(JSON.stringify({ command_status: 'ok', action: 'merged' })); }
     return outcome(a, false);

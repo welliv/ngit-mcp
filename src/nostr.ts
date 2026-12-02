@@ -11,7 +11,6 @@ export interface RepoRef { url: string; pubkey: string; identifier: string; rela
 export const DEFAULT_RELAYS = ['wss://relay.ngit.dev', 'wss://nos.lol', 'wss://relay.damus.io'];
 export const KIND = { PATCH: 1617, PR: 1618, PR_UPDATE: 1619, ISSUE: 1621, OPEN: 1630, APPLIED: 1631, CLOSED: 1632, DRAFT: 1633, COMMENT: 1111, REPO: 30617, STATE: 30618 } as const;
 const ROOT_KINDS = [KIND.PATCH, KIND.PR, KIND.ISSUE];
-const STATUS_KINDS = [KIND.OPEN, KIND.APPLIED, KIND.CLOSED, KIND.DRAFT];
 
 export function normRelay(r: string): string {
   const s = decodeURIComponent(r).trim();
@@ -53,8 +52,8 @@ export function makePool(): Pool {
   };
 }
 
-const tag = (e: NEvent, name: string) => e.tags.find((t) => t[0] === name)?.[1];
-const rootOf = (e: NEvent) => e.tags.find((t) => (t[0] === 'E') || (t[0] === 'e' && (t[3] === 'root' || t.length < 4)))?.[1];
+export const tag = (e: NEvent, name: string) => e.tags.find((t) => t[0] === name)?.[1];
+export const rootOf = (e: NEvent) => e.tags.find((t) => (t[0] === 'E') || (t[0] === 'e' && (t[3] === 'root' || t.length < 4)))?.[1];
 
 /** Per-repo live index: everything tagged to the repo, plus replies to its roots. */
 export class RepoIndex {
@@ -153,4 +152,3 @@ export class RepoIndex {
     return (own?.tags.find((t) => t[0] === 'clone') ?? []).slice(1).filter((u) => /^https:\/\//.test(u));
   }
 }
-export { STATUS_KINDS };

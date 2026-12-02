@@ -1,13 +1,12 @@
 // MCP tool surface.
-import { mkdirSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { Reader, ToolError, listArgs, STATUSES, type Runner } from './reads.js';
+import { Reader, STATUSES, type Runner } from './reads.js';
 import { Signer, type ActionInput } from './plan.js';
-import { redact, InputError, assertEventId, shape, hexId } from './safety.js';
+import { redact, assertEventId, assertLabel, shape, hexId, type Trust } from './safety.js';
 import { run } from './run.js';
 import type { Config } from './config.js';
-import type { Pool } from './nostr.js';
+import type { Pool, RepoRef } from './nostr.js';
 
 export const VERSION = '0.1.0';
 type Json = Record<string, unknown>;
@@ -16,13 +15,9 @@ export function text(v: unknown, isError = false) {
 }
 export async function guard(fn: () => Promise<unknown>) {
   try { return text(await fn()); } catch (e) {
-    const err = e as ToolError & InputError;
+    const err = e as { code?: string; message?: string; retryable?: boolean };
     return text({ error: { code: err.code ?? 'internal', message: String(err.message ?? e), retryable: !!err.retryable } }, true);
   }
-}
-function unwrap(out: { ok: boolean; data?: unknown; error?: { code: string; message: string }; warnings: string[] }) {
-  if (!out.ok) throw new ToolError(out.error!.code, out.error!.message, out.error!.code === 'relay_unreachable');
-  return out.data;
 }
 
 const repo = z.string().describe('nostr://<npub>/<relay>/<identifier> or naddr1...');
@@ -34,38 +29,32 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
   const reader = new Reader(cfg, runner, deps.pool);
   const server = new McpServer({ name: 'ngit-mcp', version: VERSION });
 
-  server.registerTool('ngit_repo', { description: 'Repository metadata: name, maintainers (confirmed/invited), git servers, health, default branch tip.', inputSchema: { repo, fresh }, annotations: RO },
-    ({ repo: rp, fresh: f }) => guard(async () => {
-      const r = reader.ref(rp);
-      const { out, meta } = await reader.ngit(r, 'repo', [], f);
-      const t = await reader.trust(r);
-      const d = unwrap(out) as Json;
-      return { ...(shape(d, String(d.selected_maintainer ?? ''), t) as Json), _meta: meta };
-    }));
+  const read = (name: string, description: string, extra: z.ZodRawShape, fn: (a: Json & { repo: string; fresh?: boolean }, r: RepoRef, t: () => Promise<Trust>) => Promise<unknown>) =>
+    server.registerTool(name, { description, inputSchema: { repo, ...extra, fresh }, annotations: RO },
+      ((a: Json & { repo: string }) => guard(async () => {
+        // fn starts its own fetch first; trust then joins it (single-flight) or runs alongside.
+        const r = reader.ref(a.repo); let tp: Promise<Trust> | undefined; const t = () => (tp ??= reader.trust(r));
+        const res = fn(a, r, t); t(); return res;
+      })) as never);
+  const meta = (m: Record<string, unknown>) => ({ _meta: m });
 
-  for (const kind of ['pr', 'issue'] as const) {
-    server.registerTool(`ngit_${kind}_list`, { description: `List ${kind === 'pr' ? 'pull requests' : 'issues'} (default: open + draft). Text written by others is wrapped in <untrusted> tags.`, inputSchema: { repo, status: z.array(z.enum(STATUSES)).optional(), label: z.string().optional(), author: z.string().optional().describe('npub filter'), fresh }, annotations: RO },
-      ({ repo: rp, status, label, author, fresh: f }) => guard(async () => {
-        const r = reader.ref(rp);
-        const [{ out, meta }, t] = await Promise.all([reader.ngit(r, `${kind} list`, listArgs(status, label), f), reader.trust(r)]);
-        const items = (unwrap(out) as Json[]).filter((i) => !author || i.author === author);
-        return { items: shape(items, '', t), count: items.length, _meta: meta };
-      }));
-    server.registerTool(`ngit_${kind}_get`, { description: `One ${kind} with its comment thread${kind === 'pr' ? ' and CI' : ''}.`, inputSchema: { repo, id: z.string().describe('nevent1... or 64-hex'), fresh }, annotations: RO },
-      ({ repo: rp, id, fresh: f }) => guard(async () => {
-        const r = reader.ref(rp);
-        const [{ out, meta }, t] = await Promise.all([reader.ngit(r, `${kind} view`, [assertEventId(id), '--comments'], f), reader.trust(r)]);
-        return { ...(shape(unwrap(out), '', t) as Json), _meta: meta };
-      }));
-  }
-
-  server.registerTool('ngit_ci_status', { description: 'CI results for a PR or commit, with the trust context of each signer. Read ci.state / ci.conclusion.', inputSchema: { repo, target: z.string().describe('PR nevent or commit id'), fresh }, annotations: RO },
-    ({ repo: rp, target, fresh: f }) => guard(async () => {
-      const r = reader.ref(rp);
-      if (!/^[0-9a-f]{7,64}$/.test(target)) assertEventId(target);
-      const [{ out, meta }, t] = await Promise.all([reader.ngit(r, 'ci status', [target], f), reader.trust(r)]);
-      return { ...(shape(unwrap(out), '', t) as Json), _meta: meta };
-    }));
+  read('ngit_repo', 'Repository metadata: name, maintainers (confirmed/invited), git servers, health, default branch tip.', {}, async (a, r, t) => {
+    const { out, meta: m } = await reader.ngit(r, 'repo', [], a.fresh);
+    const d = out.data as Json;
+    return { ...(shape(d, String(d.selected_maintainer ?? ''), await t()) as Json), ...meta(m) };
+  });
+  const type = z.enum(['pr', 'issue']);
+  read('ngit_list', 'List pull requests or issues (default: open + draft). Text written by others is wrapped in <untrusted> tags.',
+    { type, status: z.array(z.enum(STATUSES)).optional(), label: z.string().optional(), author: z.string().optional().describe('npub filter') }, async (a, r, t) => {
+      const args = [...(Array.isArray(a.status) && a.status.length ? [`--status=${[...new Set(a.status)].join(',')}`] : []), ...(a.label ? [`--label=${assertLabel(String(a.label))}`] : [])];
+      const { out, meta: m } = await reader.ngit(r, `${a.type as 'pr' | 'issue'} list`, args, a.fresh);
+      const items = (out.data as Json[]).filter((i) => !a.author || i.author === a.author);
+      return { items: shape(items, '', await t()), count: items.length, ...meta(m) };
+    });
+  read('ngit_get', 'One PR or issue with its full comment thread (PRs include CI results in `ci`).', { type, id: z.string().describe('nevent1... or 64-hex') }, async (a, r, t) => {
+    const { out, meta: m } = await reader.ngit(r, `${a.type as 'pr' | 'issue'} view`, [assertEventId(String(a.id)), '--comments'], a.fresh);
+    return { ...(shape(out.data, '', await t()) as Json), ...meta(m) };
+  });
 
   server.registerTool('ngit_pr_diff', { description: 'The code change of a PR: diffstat + unified diff (merge-base..tip), fetched from its git servers.', inputSchema: { repo, id: z.string(), max_bytes: z.number().int().min(1000).max(2_000_000).optional() }, annotations: RO },
     ({ repo: rp, id, max_bytes }) => guard(async () => {
@@ -88,8 +77,6 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
   if (!cfg.readOnly) {
     signer = new Signer(reader, runner);
     const s = signer;
-    server.registerTool('ngit_whoami', { description: 'Which Nostr identity would sign (npub + backend). Never returns secrets.', inputSchema: {}, annotations: RO },
-      () => guard(async () => { mkdirSync(cfg.stateDir, { recursive: true }); const w = await s.whoami(cfg.stateDir); return { npub: w.npub }; }));
     const action = z.discriminatedUnion('action', [
       z.object({ action: z.literal('pr_open'), repo, checkout: z.string(), base: z.string().describe('commits base..HEAD are proposed'), subject: z.string(), description: z.string(), target_branch: z.string().optional() }),
       z.object({ action: z.literal('pr_update'), repo, checkout: z.string(), base: z.string(), pr: z.string() }),
@@ -101,10 +88,8 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
     ]);
     server.registerTool('ngit_plan', { description: 'Step 1 of 2 for ANY write. Builds an exact plan (who signs, what text, which commits, the exact command) and returns a token. Publishes NOTHING. Show the plan to the user before ngit_commit.', inputSchema: { request: action }, annotations: { readOnlyHint: true, openWorldHint: false } },
       ({ request }) => guard(async () => { const { token, plan } = await s.plan(request as ActionInput); return { token, signer: plan.signer, repo: plan.repo, preview: plan.preview, commands: plan.steps.map((x) => [x.bin, ...x.args]), expires_in_s: Math.round(cfg.planTtlMs / 1000), next: 'Ask the user to approve, then call ngit_commit with this token. Their signer app will also ask.' }; }));
-    server.registerTool('ngit_commit', { description: 'Step 2 of 2: execute a plan by token. Signs with the user\'s own signer (they approve on their device) and publishes publicly. Irreversible. Never retries by itself.', inputSchema: { token: z.string(), wait_ms: z.number().int().min(0).max(55_000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
+    server.registerTool('ngit_commit', { description: 'Step 2 of 2: execute a plan by token. Signs with the user\'s own signer (they approve on their device) and publishes publicly. Irreversible. Never retries by itself; calling it again with the same token reports progress and never publishes twice.', inputSchema: { token: z.string(), wait_ms: z.number().int().min(0).max(55_000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
       ({ token, wait_ms }) => guard(() => s.commit(token, wait_ms)));
-    server.registerTool('ngit_job', { description: 'Status of a signing job started by ngit_commit.', inputSchema: { job_id: z.string() }, annotations: RO },
-      ({ job_id }) => guard(async () => s.job(job_id)));
   }
   return { server, reader, signer };
 }

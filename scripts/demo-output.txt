@@ -1,0 +1,13 @@
+> tools: ngit_repo, ngit_list, ngit_get, ngit_pr_diff, ngit_activity
+> ngit_repo  (1150.7 ms, memory)
+  name=<untrusted author="npub1m5tu2t8fynfw46hcm779qtnltt74uc6fzmf6t0l2zxwsy5uutens6mxx2f" role="maintainer">routstrd-remote</untrusted>  maintainers=1  grasp=["<untrusted author=\"npub1m5tu2t8fynfw46hcm779qtnltt74uc6fzmf6t0l2zxwsy5uutens6mxx2f\" role=\"maintainer\">relay.ngit.dev</untrusted>","<untrusted author=\"npub1m5tu2t8fynfw46hcm779qtnltt74uc6fzmf6t0l2zxwsy5uutens6mxx2f\" role=\"maintainer\">gitnostr.com</untrusted>"]
+> ngit_list type=pr  (572.1 ms, fetched)  count=2
+  [open] <untrusted author="npub1626pdpr8gw0s86m7pccta9qj6k3f6pg243maccx78h9e730ervrstr3hde" role="other">feat(npubs): per-npub model allowlist and expiry</untrusted>
+  [applied] <untrusted author="npub1m5tu2t8fynfw46hcm779qtnltt74uc6fzmf6t0l2zxwsy5uutens6mxx2f" role="maintainer">feat(admin): seed the container's own identity as the first admin</untrusted>
+> ngit_list type=pr again  (1.3 ms, memory)
+> ngit_get type=pr  (584.9 ms)  comments=0  target=null
+> ngit_pr_diff  (1507.1 ms)  tip=034cd5578f57  from <untrusted author="npub1626pdpr8gw0s86m7pccta9qj6k3f6pg243maccx78h9e730ervrstr3hde" role="other">https://relay.ngit.dev/npub1m5tu2t8fynfw46hcm779qtnltt74uc6fzmf6t0l2zxwsy5uutens6mxx2f/routstrd-pro.git</untrusted>
+   src/store.test.ts       |  68 ++++++++++
+   src/store.ts            |  80 +++++++++++-
+   6 files changed, 667 insertions(+), 30 deletions(-)</untrusted>
+> ngit_activity since=0  (2.9 ms)  events=5

@@ -7,8 +7,8 @@ import { READ_COMMANDS } from '../src/reads.js';
 import { containsSecret } from '../src/safety.js';
 
 const RUNS = Number(process.env.PROP_RUNS ?? 300);
-const READ_TOOLS = ['ngit_repo', 'ngit_pr_list', 'ngit_pr_get', 'ngit_issue_list', 'ngit_issue_get', 'ngit_ci_status', 'ngit_pr_diff', 'ngit_activity'];
-const SIGN_TOOLS = ['ngit_plan', 'ngit_commit', 'ngit_job', 'ngit_whoami'];
+const READ_TOOLS: Array<[string, string?]> = [['ngit_repo'], ['ngit_list', 'pr'], ['ngit_list', 'issue'], ['ngit_get', 'pr'], ['ngit_get', 'issue'], ['ngit_pr_diff'], ['ngit_activity']];
+const SIGN_TOOLS = ['ngit_plan', 'ngit_commit'];
 const ID = 'a'.repeat(64);
 
 function fenced(text: string, marker: string): boolean {
@@ -35,8 +35,8 @@ describe('I1: read-only mode (the default) can never sign', () => {
     const names = (await s.client.listTools()).tools.map((t) => t.name);
     for (const t of SIGN_TOOLS) expect(names).not.toContain(t);
     expect(s.signer).toBeUndefined();
-    await fc.assert(fc.asyncProperty(fc.constantFrom(...READ_TOOLS), fc.record({ id: fc.constantFrom(pr.id, ID, '--exec=x', 'nevent1zz'), status: fc.subarray(['open', 'draft', 'closed', 'applied']), label: fc.constantFrom('bug', '-rf', 'a b'), fresh: fc.boolean(), since: fc.nat() }), async (tool, a) => {
-      await s.call(tool, { repo: REPO, ...a, target: a.id });
+    await fc.assert(fc.asyncProperty(fc.constantFrom(...READ_TOOLS), fc.record({ id: fc.constantFrom(pr.id, ID, '--exec=x', 'nevent1zz'), status: fc.subarray(['open', 'draft', 'closed', 'applied']), label: fc.constantFrom('bug', '-rf', 'a b'), fresh: fc.boolean(), since: fc.nat() }), async ([tool, type], a) => {
+      await s.call(tool, { repo: REPO, ...a, ...(type ? { type } : {}) });
     }), { numRuns: RUNS });
     expect(fr.log.length).toBeGreaterThan(0);
     for (const l of fr.log) {
@@ -65,7 +65,7 @@ describe('I6: attacker text is always fenced, including fields ngit may add late
       const net = new FakeNet(); net.seedRepo();
       const fr = fakeRunner(net, { outcomes: [], reads: (sub) => sub === 'pr view' ? { stdout: JSON.stringify(view) } : sub === 'pr list' ? { stdout: JSON.stringify([view]) } : undefined });
       const s = await connect(testConfig(), fr.runner, net);
-      for (const tool of ['ngit_pr_get', 'ngit_pr_list']) { const r = await s.call(tool, { repo: REPO, id: ID }); expect(r.isError).toBe(false); fenced(r.raw, 'PWN'); }
+      for (const tool of ['ngit_get', 'ngit_list']) { const r = await s.call(tool, { repo: REPO, type: 'pr', id: ID }); expect(r.isError).toBe(false); fenced(r.raw, 'PWN'); }
       await s.close();
     }), { numRuns: 150 });
   });
@@ -81,8 +81,8 @@ describe('I7: no secret ever reaches tool output (success or error paths)', () =
         : mode === 'list' ? { stdout: JSON.stringify([{ id: 'x', author: nip19.npubEncode(OWNER), subject: sec }]) }
         : { stdout: JSON.stringify({ command_status: 'error', error: `login failed for ${sec}` }), stderr: sec, code: 1 } });
       const s = await connect(testConfig(), fr.runner, net);
-      for (const tool of ['ngit_pr_get', 'ngit_issue_list', 'ngit_ci_status']) {
-        const r = await s.call(tool, { repo: REPO, id: ID, target: ID });
+      for (const [tool, type] of [['ngit_get', 'pr'], ['ngit_list', 'issue'], ['ngit_repo', undefined]] as const) {
+        const r = await s.call(tool, { repo: REPO, id: ID, ...(type ? { type } : {}) });
         expect(containsSecret(r.raw), `${tool} leaked`).toBe(false);
       }
       await s.close();

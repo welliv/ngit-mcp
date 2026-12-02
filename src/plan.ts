@@ -1,11 +1,11 @@
 // Signing: plan -> token -> commit. A plan is pure data; its token is the SHA-256 of
 // its canonical JSON, so the token commits to the exact argv bytes that will run.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { nip19 } from 'nostr-tools';
 import { classify, signEnv, RETRYABLE, type Outcome } from './run.js';
 import { ToolError, type Reader, type Runner } from './reads.js';
-import { assertEventId, assertLabel, assertRev, assertText, hexId, npubOf } from './safety.js';
-import { KIND } from './nostr.js';
+import { assertEventId, assertLabel, assertRev, assertText, hexId } from './safety.js';
+import { KIND, tag, rootOf } from './nostr.js';
 import type { RepoRef } from './nostr.js';
 import type { NEvent } from './cache.js';
 
@@ -37,11 +37,10 @@ export const tokenOf = (p: Plan) => `ngp_${createHash('sha256').update(canonical
 const STATUS_KIND: Record<string, number> = { close: KIND.CLOSED, reopen: KIND.OPEN, ready: KIND.OPEN, draft: KIND.DRAFT, resolved: KIND.APPLIED, applied: KIND.APPLIED };
 const ALLOWED_TO: Record<On, string[]> = { pr: ['close', 'reopen', 'draft', 'ready', 'applied'], issue: ['close', 'reopen', 'resolved'] };
 
-export interface Job { id: string; token: string; state: 'running' | 'done' | 'failed' | 'already_published'; attempt: number; started: number; finished?: number; outcomes: Outcome[]; error?: { code: string; message: string; retryable: boolean }; warnings: string[]; done: Promise<void>; }
+export interface Job { token: string; state: 'running' | 'done' | 'failed' | 'already_published'; attempt: number; started: number; finished?: number; outcomes: Outcome[]; error?: { code: string; message: string; retryable: boolean }; warnings: string[]; done: Promise<void>; }
 
 export class Signer {
   readonly plans = new Map<string, Plan>();
-  readonly jobs = new Map<string, Job>();
   private byToken = new Map<string, Job>();
   private stepDone = new Map<string, number>(); // token -> steps completed (resumable, never repeated)
   readonly executions: Array<{ token: string; argv: string[] }> = []; // audit: every signing argv spawned
@@ -50,13 +49,14 @@ export class Signer {
   private env() { return signEnv(process.env, this.reader.cfg.signHome); }
 
   /** Who will sign: the active ngit account in the user's environment (never a secret). */
-  async whoami(cwd: string): Promise<{ npub: string; raw: unknown }> {
+  private async whoami(cwd: string): Promise<string> {
     const res = await this.runner(this.reader.cfg.ngitBin, ['account', 'whoami', '--json', '--offline'], { cwd, env: this.env(), timeoutMs: 10_000 });
     const o = classify(res);
     if (!o.ok) throw new ToolError(o.error!.code, o.error!.message);
-    const npub = findActiveNpub(o.data);
+    const d = o.data as { accounts?: Array<{ active?: boolean; npub?: string }>; socket?: { npub?: string } } | null;
+    const npub = d?.accounts?.find((a) => a.active)?.npub ?? d?.socket?.npub;
     if (!npub) throw new ToolError('signer_unavailable', 'no active ngit account; run `ngit account login` (remote signer) yourself first');
-    return { npub, raw: o.data };
+    return npub;
   }
 
   private async git(cwd: string, args: string[]): Promise<string> {
@@ -71,9 +71,9 @@ export class Signer {
     const cwd = 'checkout' in a ? a.checkout : scratch;
     if (!cwd.startsWith('/')) throw new ToolError('invalid_input', 'checkout must be an absolute path');
     const who = await this.whoami(cwd);
-    const signerHex = nip19.decode(who.npub).data as string;
+    const signerHex = nip19.decode(who).data as string;
     const g = ['--repo', ref.url];
-    const base = { v: 1 as const, action: a.action, repo: ref.url, repo_key: ref.key, signer: who.npub, created_at: Math.floor(this.now() / 1000) };
+    const base = { v: 1 as const, action: a.action, repo: ref.url, repo_key: ref.key, signer: who, created_at: Math.floor(this.now() / 1000) };
     let steps: Step[], idem: Idem, preview: Record<string, unknown>, expect_head: string | undefined;
     switch (a.action) {
       case 'pr_open': case 'pr_update': {
@@ -128,7 +128,7 @@ export class Signer {
       case 'merge': {
         const pr = assertEventId(a.pr);
         const trust = await this.reader.trust(ref);
-        if (!trust.maintainers.has(who.npub)) throw new ToolError('not_maintainer', `${who.npub} is not a confirmed maintainer of this repository`);
+        if (!trust.maintainers.has(who)) throw new ToolError('not_maintainer', `${who} is not a confirmed maintainer of this repository`);
         const view = await this.reader.ngit(ref, 'pr view', [pr], true);
         const target = String((view.out.data as { target_branch?: string } | undefined)?.target_branch ?? (await this.reader.index(ref)).defaultBranchTip()?.ref.replace(/^refs\/heads\//, '') ?? 'main');
         assertRev(target);
@@ -154,11 +154,9 @@ export class Signer {
     const idx = await this.reader.index(this.reader.ref(p.repo));
     await idx.sync();
     const t0 = p.created_at - 5;
-    const rootOf = (e: NEvent) => e.tags.find((t) => (t[0] === 'E' || t[0] === 'e') && (t[3] === 'root' || t[0] === 'E' || t.length < 4))?.[1];
-    const subj = (e: NEvent) => e.tags.find((t) => t[0] === 'subject')?.[1];
     return idx.store.all().find((e) => e.pubkey === p.idem.author && e.created_at >= t0 && p.idem.kinds.includes(e.kind)
       && (p.idem.root === undefined || rootOf(e) === p.idem.root || e.tags.some((t) => t[1] === p.idem.root))
-      && (p.idem.subject === undefined || subj(e) === p.idem.subject)
+      && (p.idem.subject === undefined || tag(e, 'subject') === p.idem.subject)
       && (p.idem.content === undefined || e.content === p.idem.content)
       && (p.idem.tip === undefined || e.tags.some((t) => t[0] === 'c' && t[1] === p.idem.tip)));
   }
@@ -193,8 +191,8 @@ export class Signer {
     try { found = await this.reconcile(p); } catch (e) {
       if (prev) throw new ToolError('reconcile_inconclusive', `cannot confirm on relays whether the previous attempt was published (${(e as Error).message}); try again when relays are reachable`, true);
     }
-    const job: Job = { id: randomUUID(), token, state: 'running', attempt: (prev?.attempt ?? 0) + 1, started: this.now(), outcomes: [], warnings: [], done: Promise.resolve() };
-    this.jobs.set(job.id, job); this.byToken.set(token, job);
+    const job: Job = { token, state: 'running', attempt: (prev?.attempt ?? 0) + 1, started: this.now(), outcomes: [], warnings: [], done: Promise.resolve() };
+    this.byToken.set(token, job);
     if (found) { job.state = 'already_published'; job.finished = this.now(); job.warnings.push(`found matching event ${nip19.neventEncode({ id: found.id })} on relays; not publishing again`); return job; }
     job.done = (async () => {
       try {
@@ -223,13 +221,12 @@ export class Signer {
     return this.view(job);
   }
   view(job: Job): Record<string, unknown> {
-    const hint = job.state === 'running' ? 'Waiting for your signer app: open it and approve the request(s). Poll ngit_job with this job_id.'
+    const hint = job.state === 'running' ? 'Waiting for your signer app: open it and approve the request(s). Call ngit_commit again with the same token to check progress (it never publishes twice).'
       : job.error?.code === 'signer_timeout' || job.error?.code === 'deadline_exceeded' ? 'Your signer did not answer in time. Open the signer app, check the ngit connection, then call ngit_commit again with the same token (it checks relays first, so it cannot publish twice).'
       : undefined;
     const last = job.outcomes.at(-1);
-    return { job_id: job.id, state: job.state, attempt: job.attempt, ...(job.error ? { error: job.error } : {}), warnings: [...new Set(job.warnings)], ...(last?.data !== undefined ? { result: last.data } : {}), ...(hint ? { hint } : {}) };
+    return { state: job.state, attempt: job.attempt, ...(job.error ? { error: job.error } : {}), warnings: [...new Set(job.warnings)], ...(last?.data !== undefined ? { result: last.data } : {}), ...(hint ? { hint } : {}) };
   }
-  job(id: string) { const j = this.jobs.get(id); if (!j) throw new ToolError('not_found', 'unknown job_id'); return this.view(j); }
 }
 
 function gitOutcome(r: { code: number | null; stderr: string; timedOut: boolean }): Outcome {
@@ -237,19 +234,3 @@ function gitOutcome(r: { code: number | null; stderr: string; timedOut: boolean 
   if (r.code === 0 && !r.timedOut) return { ok: true, data: null, warnings: o.warnings };
   return o.ok ? { ok: false, error: { code: 'git_server_rejected', message: r.stderr.slice(-1500) }, warnings: o.warnings } : o;
 }
-
-/** Tolerant search for the active account's npub in `ngit account whoami --json`. */
-export function findActiveNpub(d: unknown): string | undefined {
-  const NP = /^npub1[02-9ac-hj-np-z]{58}$/;
-  const accs = (d as { accounts?: unknown[] } | null)?.accounts;
-  if (Array.isArray(accs)) {
-    const act = accs.find((a) => a && typeof a === 'object' && Object.entries(a).some(([k, v]) => /active|selected|current|default|wins/i.test(k) && v === true));
-    for (const a of act ? [act] : accs.length === 1 ? accs : []) {
-      for (const v of Object.values(a as object)) if (typeof v === 'string' && NP.test(v)) return v;
-    }
-  }
-  const s = (d as { socket?: { npub?: unknown; account?: unknown } } | null)?.socket;
-  for (const v of [s?.npub, s?.account]) if (typeof v === 'string' && NP.test(v)) return v;
-  return undefined;
-}
-export { npubOf };

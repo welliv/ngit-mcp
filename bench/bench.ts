@@ -14,13 +14,13 @@ const state = mkdtempSync(join(tmpdir(), 'ngit-mcp-bench-'));
 const t = new StdioClientTransport({ command: 'node', args: ['dist/index.js', '--state-dir', state, ...extra], env: { ...process.env, PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}` } as Record<string, string>, stderr: 'ignore' });
 const c = new Client({ name: 'bench', version: '0' });
 await c.connect(t);
+if (process.env.WARM_WAIT) await new Promise((r) => setTimeout(r, Number(process.env.WARM_WAIT)));
 const calls: Array<[string, Record<string, unknown>]> = [
   ['ngit_repo', { repo: REPO }],
-  ['ngit_pr_list', { repo: REPO, status: ['open', 'draft', 'closed', 'applied'] }],
-  ['ngit_pr_get', { repo: REPO, id: PR }],
-  ['ngit_issue_list', { repo: REPO }],
-  ['ngit_issue_get', { repo: REPO, id: ISSUE }],
-  ['ngit_ci_status', { repo: REPO, target: PR }],
+  ['ngit_list', { repo: REPO, type: 'pr', status: ['open', 'draft', 'closed', 'applied'] }],
+  ['ngit_get', { repo: REPO, type: 'pr', id: PR }],
+  ['ngit_list', { repo: REPO, type: 'issue' }],
+  ['ngit_get', { repo: REPO, type: 'issue', id: ISSUE }],
   ['ngit_pr_diff', { repo: REPO, id: PR }],
   ['ngit_activity', { repo: REPO, since: 0 }],
 ];
@@ -35,7 +35,7 @@ for (const [name, args] of calls) {
   for (let i = 0; i < N; i++) { const s = performance.now(); await c.callTool({ name, arguments: args }); warm.push(performance.now() - s); }
   const fr: number[] = [];
   if (name !== 'ngit_pr_diff' && name !== 'ngit_activity') for (let i = 0; i < 3; i++) { const s = performance.now(); await c.callTool({ name, arguments: { ...args, fresh: true } }); fr.push(performance.now() - s); }
-  rows.push(`${name}\tcold=${cold.toFixed(0)}ms\twarm_p50=${q(warm, 0.5).toFixed(2)}ms\twarm_p99=${q(warm, 0.99).toFixed(2)}ms${fr.length ? `\tfresh_p50=${q(fr, 0.5).toFixed(0)}ms` : ''}`);
+  rows.push(`${name}${args.type ? `(${args.type})` : ''}\tcold=${cold.toFixed(0)}ms\twarm_p50=${q(warm, 0.5).toFixed(2)}ms\twarm_p99=${q(warm, 0.99).toFixed(2)}ms${fr.length ? `\tfresh_p50=${q(fr, 0.5).toFixed(0)}ms` : ''}`);
 }
 console.log(rows.join('\n'));
 await c.close();
