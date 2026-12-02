@@ -1,0 +1,8 @@
+ngit_repo	cold=1188ms	warm_p50=0.24ms	warm_p99=1.17ms	fresh_p50=568ms
+ngit_pr_list	cold=555ms	warm_p50=0.19ms	warm_p99=0.79ms	fresh_p50=577ms
+ngit_pr_get	cold=567ms	warm_p50=0.22ms	warm_p99=0.63ms	fresh_p50=556ms
+ngit_issue_list	cold=561ms	warm_p50=0.21ms	warm_p99=0.83ms	fresh_p50=584ms
+ngit_issue_get	cold=580ms	warm_p50=0.22ms	warm_p99=0.87ms	fresh_p50=561ms
+ngit_ci_status	cold=557ms	warm_p50=0.12ms	warm_p99=0.61ms	fresh_p50=554ms
+ngit_pr_diff	cold=1461ms	warm_p50=18.24ms	warm_p99=112.61ms
+ngit_activity	cold=2ms	warm_p50=0.64ms	warm_p99=1.61ms

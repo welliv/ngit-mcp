@@ -1,0 +1,40 @@
+{
+  "name": "ngit-mcp",
+  "version": "0.1.0",
+  "description": "MCP connector for git-over-Nostr (ngit / NIP-34 / GRASP). Read-only by default; signing via plan -> token -> commit.",
+  "type": "module",
+  "bin": {
+    "ngit-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:e2e": "NGIT_MCP_E2E=1 vitest run test/e2e",
+    "bench": "tsx bench/bench.ts",
+    "loc": "find src -name '*.ts' | xargs cat | grep -cvE '^\\s*(//.*)?$'"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "nostr-tools": "^2.26.1",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
