@@ -11,15 +11,17 @@ const words = (s: string) => s.replace(/https?:\/\/\S+/g, 'LINK').replace(/(npub
 export const visible = (html: string) => html.replace(/<(script|style)[\s\S]*?<\/\1>/g, ' ').replace(/<title>[\s\S]*?<\/title>/, ' ')
   .replace(/placeholder="([^"]*)"|placeholder=(\S+)/g, ' $1$2 ').replace(/<[^>]+>/g, ' ').replace(/&\w+;/g, ' ');
 
-export async function measure() {
+/** `browser`: whether the server managed to open the page itself (the usual case on a desktop). */
+export async function measure(browser = true) {
   const f = fakeNgit();
-  const s = await connect(testConfig([], { NGIT_MCP_NGIT_BIN: f.bin }), run as never, new FakeNet());
+  const s = await connect(testConfig([], { NGIT_MCP_NGIT_BIN: f.bin }), run as never, new FakeNet(), async () => browser);
   let calls = 0, answers = 0; const chat: string[] = [];
   const call = async (a: Record<string, unknown>) => { calls++; const r = (await s.call('ngit_connect', a)).json; chat.push(r.say); return r; };
   let r = await call({});
   r = await call(/email/i.test(r.say) ? { name: 'Ada', email: 'ada@example.org' } : { name: 'Ada' }); answers++;
   while (r.state === 'question') { r = await call(/email/i.test(r.say) ? { email: 'ada@example.org' } : { name: 'Ada' }); answers++; }
   const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(r.say)![1]!;
+  const opened = /I opened your browser/.test(r.say);
   const html = await (await fetch(page + 'backup')).text();
   const post = (route: string, body: object) => fetch(page + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json());
   const b = await post('backup', { password: 'correct horse battery staple' });
@@ -30,7 +32,7 @@ export async function measure() {
   return {
     chat_answers: answers, tool_calls: calls, words: { ...w, total: w.chat + w.page + w.email },
     page: { typed: (html.match(/type=password/g) ?? []).length, clicks: (html.match(/type=checkbox/g) ?? []).length + (html.match(/<button/g) ?? []).length },
-    final: r.state, chat,
+    opened, final: r.state, chat,
   };
 }
 

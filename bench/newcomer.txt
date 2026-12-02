@@ -12,3 +12,8 @@ loop 19:
   chat: "Open your Nostr signer app and scan this.\nNew to Nostr? Reply with your name and email."
         "Last step: open <link>/backup"
         "✓ You're on Nostr as Ada (npub1…). Nothing is posted until you approve it."
+
+loop 20 (page opens itself; with a browser):
+{"chat_answers":1,"tool_calls":3,"words":{"chat":39,"page":61,"email":36,"total":136},"page":{"typed":2,"clicks":2},"opened":true}
+  "Last step: I opened your browser. Not there? <link>/backup"   (the user clicks no link)
+without a browser (headless, --no-open, opener failed): 131 words, the user opens the link.

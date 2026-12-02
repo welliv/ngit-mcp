@@ -29,11 +29,15 @@ Pasting a bunker link instead ("here's my bunker://…") connects in one call.
 
 > **Agent:** *(same first message)*
 > **User:** Ada, ada@example.org
-> **Agent:** Last step: open ‹local page›/backup
+> **Agent:** Last step: I opened your browser. Not there? ‹local page›/backup
 >
-> *(on the page: passphrase twice → **Email me my backup** → press Send in the mail app → **I sent it, and my passphrase is saved**. The agent polls with `wait_s=50`.)*
+> *(the page opens by itself. On it: passphrase twice → **Email me my backup** → press Send in the mail app → **I sent it, and my passphrase is saved**. The agent polls with `wait_s=50`.)*
 >
 > **Agent:** ✓ You're on Nostr as Ada (npub1d8s78…sstl). Nothing is posted until you approve it.
+
+**The page opens itself.** The server opens it in your default browser (`open`, `xdg-open` or `rundll32`, with no shell, and only our own
+link). The link stays in the chat as a fallback. Nothing opens on a machine with no screen, in tests, with `--no-open` (or
+`NGIT_MCP_OPEN=0`), or if the opener fails. Then the chat says "Last step: open ‹link›" (I27).
 
 **Partial answers are fine.** The agent passes whatever the user gave and asks only for what's missing,
 in any order: "Email for your backup?" or "What should people call you?". "I'm new" alone gets "Your name and email?".
@@ -123,10 +127,11 @@ Measured from the code by `bench/newcomer.ts`, held by a test (I25).
 | | Expert | Newcomer, local (loop 18 → 19) | Newcomer, hosted |
 |---|---|---|---|
 | Chat answers | 0 | 2 → **1** (name + email together) | refused with 1 line |
+| Link clicks | — | 1 → **0** (loop 20: the page opens itself) | — |
 | Page | — | 2 typed fields + 5 clicks → 2 typed fields + **2 clicks** | — |
 | Leaves the chat | no | once, for one page | no |
 | Tool calls | 2 | 4 → 3 | 1 |
-| Words the user reads (chat + page + email) | 35 → 32 | 203 → **131** (54+103+46 → 34+61+36) | unchanged |
+| Words the user reads (chat + page + email) | 35 → 32 | 203 → 131 → **136** (loop 20: +5 words, −1 click) | unchanged |
 
 The honest floor for the page is 2 typed fields + 2 clicks: the passphrase twice is the rule; one click must start the
 mail (a page can't send email by itself); and one click must say it was sent, because a `mailto:` link reports nothing back.

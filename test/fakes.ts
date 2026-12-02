@@ -129,8 +129,8 @@ export function testConfig(extra: string[] = [], env: Record<string, string> = {
   return { ...parseConfig(['--state-dir', dir, '--no-live', ...extra], { ...env }), signDeadlineMs: 50, waitMs: 2000 };
 }
 
-export async function connect(cfg: Config, runner: ReturnType<typeof fakeRunner>['runner'], net: FakeNet) {
-  const built = buildServer(cfg, { runner, pool: net });
+export async function connect(cfg: Config, runner: ReturnType<typeof fakeRunner>['runner'], net: FakeNet, open?: (url: string) => Promise<boolean>) {
+  const built = buildServer(cfg, { runner, pool: net, ...(open ? { open } : {}) });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 't', version: '0' });
   await Promise.all([built.server.connect(a), client.connect(b)]);

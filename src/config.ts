@@ -7,6 +7,7 @@ export interface Config {
   secretStorage?: string;     // passed to `ngit account login --secret-storage`
   signerRelays: string[];     // nostrconnect relays (default: ngit's)
   localPage: boolean;         // serve the pairing + backup page on 127.0.0.1
+  openBrowser: boolean;       // open the backup page in the user's browser (best effort; the link stays in the chat)
   lockdown: boolean;          // hide text from authors who are not maintainers / allow-listed
   allowNpubs: string[];
   repoAllowlist: string[] | null;
@@ -36,6 +37,7 @@ export function parseConfig(argv: string[], env: NodeJS.ProcessEnv = process.env
     ...((vals('secret-storage').at(-1) ?? env.NGIT_MCP_SECRET_STORAGE) ? { secretStorage: vals('secret-storage').at(-1) ?? env.NGIT_MCP_SECRET_STORAGE } : {}),
     signerRelays: list('signer-relay'),
     localPage: !flag('no-local-page') && env.NGIT_MCP_REMOTE !== '1',
+    openBrowser: !flag('no-open') && env.NGIT_MCP_OPEN !== '0',
     lockdown: flag('lockdown') || env.NGIT_MCP_LOCKDOWN === '1',
     allowNpubs: list('allow-npub'),
     repoAllowlist: repoAllow.length ? repoAllow : null,

@@ -471,3 +471,27 @@ secrets in the message.
   `test/fakes.ts`) replaced three copies; `connect.test.ts` went 183 → 170 LOC with 3 more tests.
 
 **Full runs:** unit + e2e together in the network namespace, 105/105 (76 unit + 29 e2e), exit 0, with coverage.
+
+## Loop 20 — the backup page opens itself; cleanup; publish
+- **Auto-open (I27).** When the wizard starts, the server opens the backup page in the default
+  browser: `open` (macOS), `rundll32 url.dll,FileProtocolHandler` (Windows), `xdg-open` (Linux
+  with a display). Argv only, no shell. Only our own backup URL is accepted (a path token: no key,
+  passphrase or email), and 300 random strings plus injection attempts never spawn anything.
+  Best effort: nothing opens on a screenless box, under tests, with `--no-open` / `NGIT_MCP_OPEN=0`,
+  or if the opener fails. The link stays in the chat either way.
+- **Copy:** "Last step: I opened your browser. Not there? ‹link›". With no browser it is the old
+  "Last step: open ‹link›".
+
+| Newcomer (local) | Loop 19 | Loop 20 |
+|---|---|---|
+| Chat answers | 1 | 1 |
+| Link clicks | 1 | **0** |
+| Page | 2 typed + 2 clicks | 2 typed + 2 clicks |
+| Words to read | 131 | 136 (+5: the fallback link stays) |
+| Without a browser | — | 131, as before |
+
+  Floor: the passphrase and the two clicks can't be automated (the passphrase must be typed by the
+  user; the mail needs their send and their word that it left).
+- **Deleted** `test/e2e/explore/*` (five exploration scripts and the old walkthrough, replaced by
+  `bench/newcomer.ts`) and the throwaway GROK test key directory outside the repo.
+- **Full runs:** 109/109 (80 unit + 29 e2e), exit 0, offline in a network namespace. Source LOC 1253.

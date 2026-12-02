@@ -5,7 +5,7 @@ import { Reader, STATUSES, type Runner } from './reads.js';
 import { Signer, type ActionInput } from './plan.js';
 import { redact, assertEventId, assertLabel, shape, hexId, type Trust } from './safety.js';
 import { run } from './run.js';
-import { Connector, qrPng, qrText, type State } from './connect.js';
+import { Connector, qrPng, qrText, openUrl, type State } from './connect.js';
 import type { Config } from './config.js';
 import type { Pool, RepoRef } from './nostr.js';
 
@@ -31,7 +31,7 @@ const repo = z.string().describe('nostr://<npub or name@domain>/<relay>/<identif
 const fresh = z.boolean().optional().describe('force a network refresh instead of serving the live cache');
 const RO = { readOnlyHint: true, openWorldHint: true } as const;
 
-export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; fetch?: typeof fetch } = {}) {
+export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; fetch?: typeof fetch; open?: (url: string) => Promise<boolean> } = {}) {
   const runner = deps.runner ?? run;
   const reader = new Reader(cfg, runner, deps.pool, deps.fetch);
   const server = new McpServer({ name: 'ngit-mcp', version: VERSION }, cfg.neverSign ? {} : { instructions: 'Reading needs no setup. To post anything for the user (PR, comment, issue), call ngit_connect first if ngit_plan is not listed; it shows them how to connect, or sets up a new Nostr account, in the chat.' });
@@ -110,7 +110,8 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
             if (prior && !a.restart && c.unfinished()?.npub !== prior.npub) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with restart=true.' });
             c.begin(name, mail, prior && !a.restart ? prior.npub : undefined);
             c.pending = {};
-            return await onboardView(c, c.st, 'new', local);
+            const opened = cfg.openBrowser && await (deps.open ?? openUrl)(`${local}backup`).catch(() => false);
+            return await onboardView(c, c.st, opened ? 'opened' : 'new', local);
           }
           if (a.backup) {
             const w = c.st.state === 'connected' ? c.st : await c.whoami().catch(() => undefined);
@@ -151,8 +152,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const who = (s: { npub: string; name?: string }) => { const short = `${s.npub.slice(0, 10)}…${s.npub.slice(-4)}`; return s.name ? `${s.name} (${short})` : short; };
 
 /** What the user sees. Every sentence earns its place; the agent shows `say` verbatim. */
-async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 'same', local: string | undefined) {
-  if (st.state === 'backup') return text({ state: 'backup', say: `${view === 'same' ? 'Still waiting for your backup:' : 'Last step:'} open ${local}backup`,
+async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 'same' | 'opened', local: string | undefined) {
+  if (st.state === 'backup') return text({ state: 'backup', say: view === 'opened' ? `Last step: I opened your browser. Not there? ${local}backup` : `${view === 'same' ? 'Still waiting for your backup:' : 'Last step:'} open ${local}backup`,
     next: 'Show `say`, then call ngit_connect with wait_s=50 until connected.' });
   if (st.state === 'connected' && st.created) return text({ state: 'connected', npub: st.npub, name: st.name, say: `\u2713 You're on Nostr as ${who(st)}. Nothing is posted until you approve it.` });
   if (st.state === 'connected') return text({ state: 'connected', npub: st.npub, ...(st.name ? { name: st.name } : {}),

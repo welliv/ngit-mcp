@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import * as nip49 from 'nostr-tools/nip49';
-import { mailto, qrPng, qrText } from '../src/connect.js';
+import { mailto, qrPng, qrText, openUrl } from '../src/connect.js';
+import { parseConfig } from '../src/config.js';
 import { run } from '../src/run.js';
 import { testConfig, fakeNgit, connect as mcp, FakeNet } from './fakes.js';
 import { measure } from '../bench/newcomer.js';
@@ -180,9 +181,67 @@ describe('I24: no secret on any surface, whatever the user, the agent and ngit d
 });
 
 describe('I25: the newcomer budget (measured by bench/newcomer.ts)', () => {
-  it('1 chat answer, 2 typed fields, 2 clicks, at most 135 words to read, and the account is connected', async () => {
-    const m = await measure();
-    expect(m).toMatchObject({ chat_answers: 1, page: { typed: 2, clicks: 2 }, final: 'connected' });
-    expect(m.words.total).toBeLessThanOrEqual(135);
+  it('1 chat answer, 0 link clicks (the page opens itself), 2 typed fields, 2 clicks, at most 136 words, connected', async () => {
+    const m = await measure(true);
+    expect(m).toMatchObject({ chat_answers: 1, opened: true, page: { typed: 2, clicks: 2 }, final: 'connected' });
+    expect(m.words.total).toBeLessThanOrEqual(136);
+    const fallback = await measure(false); // no browser to open (headless, or opener failed): the link is still there
+    expect(fallback).toMatchObject({ opened: false, final: 'connected' });
+    expect(fallback.words.total).toBeLessThanOrEqual(m.words.total);
   }, 60_000);
+});
+
+describe('I27: the backup page opens itself, safely and optionally', () => {
+  const URL_OK = 'http://127.0.0.1:41234/0123456789abcdef0123456789abcdef/backup';
+  const fakeSpawn = () => { const calls: Array<{ bin: string; args: string[]; opts: any }> = [];
+    const fn = ((bin: string, args: string[], opts: any) => { calls.push({ bin, args, opts }); const { EventEmitter } = require('node:events'); const p = new EventEmitter(); (p as any).unref = () => {}; setImmediate(() => p.emit('spawn')); return p; }) as never;
+    return { fn, calls }; };
+  const NOENV = {} as NodeJS.ProcessEnv;
+
+  it('uses the platform opener with the URL as ONE argument and no shell; a screenless Linux box opens nothing', async () => {
+    for (const [platform, env, bin] of [['darwin', NOENV, 'open'], ['win32', NOENV, 'rundll32'], ['linux', { DISPLAY: ':0' }, 'xdg-open'], ['linux', { WAYLAND_DISPLAY: 'w' }, 'xdg-open']] as const) {
+      const sp = fakeSpawn();
+      expect(await openUrl(URL_OK, env, platform, sp.fn)).toBe(true);
+      expect(sp.calls).toHaveLength(1); expect(sp.calls[0]!.bin).toBe(bin);
+      expect(sp.calls[0]!.args.filter((a) => a.includes(URL_OK))).toEqual([URL_OK]); expect(sp.calls[0]!.opts.shell).toBe(false);
+    }
+    const none = fakeSpawn();
+    expect(await openUrl(URL_OK, NOENV, 'linux', none.fn)).toBe(false); expect(none.calls).toHaveLength(0);
+  });
+
+  it('opens only our own backup URL: any other string (injection, other hosts, extra query) is refused before anything spawns', async () => {
+    const sp = fakeSpawn();
+    await fc.assert(fc.asyncProperty(fc.string(), async (u) => { if (u === URL_OK) return; expect(await openUrl(u, { DISPLAY: ':0' }, 'linux', sp.fn)).toBe(false); }), { numRuns: 300 });
+    for (const bad of [`${URL_OK}?x=1`, `${URL_OK}; rm -rf ~`, `${URL_OK}\n`, `${URL_OK} & calc`, 'http://evil.example/0123456789abcdef0123456789abcdef/backup', URL_OK.replace('backup', 'nsec'), 'file:///etc/passwd', '--help'])
+      expect(await openUrl(bad, { DISPLAY: ':0' }, 'linux', sp.fn)).toBe(false);
+    expect(sp.calls).toHaveLength(0);
+  });
+
+  it('off by NGIT_MCP_OPEN=0, under tests, and when the opener fails to start', async () => {
+    const sp = fakeSpawn();
+    expect(await openUrl(URL_OK, { DISPLAY: ':0', NGIT_MCP_OPEN: '0' }, 'linux', sp.fn)).toBe(false);
+    expect(await openUrl(URL_OK, { DISPLAY: ':0', VITEST: 'true' }, 'linux', sp.fn)).toBe(false);
+    const { EventEmitter } = await import('node:events');
+    const broken = (() => { const p = new EventEmitter(); setImmediate(() => p.emit('error', new Error('ENOENT'))); return p; }) as never;
+    expect(await openUrl(URL_OK, { DISPLAY: ':0' }, 'linux', broken)).toBe(false);
+    const throws = (() => { throw new Error('boom'); }) as never;
+    expect(await openUrl(URL_OK, { DISPLAY: ':0' }, 'linux', throws)).toBe(false);
+    expect(parseConfig([], {}).openBrowser).toBe(true); expect(parseConfig(['--no-open'], {}).openBrowser).toBe(false); expect(parseConfig([], { NGIT_MCP_OPEN: '0' }).openBrowser).toBe(false);
+  });
+
+  it('the server opens the page once, when the wizard starts, and the chat still carries the link; the URL has no secret', async () => {
+    const f = fakeNgit(); const urls: string[] = [];
+    const s = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: f.bin }), run as never, new FakeNet(), async (u) => { urls.push(u); return true; });
+    const r = await s.call('ngit_connect', { name: 'Ada', email: 'ada@example.org' });
+    expect(r.json.say).toMatch(/^Last step: I opened your browser\. Not there\? http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
+    expect(urls).toEqual([PAGE.exec(r.json.say)![1]! + 'backup']);
+    expect(urls[0]).not.toMatch(/nsec|ncryptsec|pass|@|\?/); // path token only: no key, passphrase or email
+    await s.call('ngit_connect', { wait_s: 0 }); expect(urls).toHaveLength(1); // polling never reopens it
+    await s.close();
+    const off = await mcp(testConfig(['--no-open'], { NGIT_MCP_NGIT_BIN: fakeNgit().bin }), run as never, new FakeNet(), async (u) => { urls.push(u); return true; });
+    expect((await off.call('ngit_connect', { name: 'Ada', email: 'a@b.co' })).json.say).toMatch(/^Last step: open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
+    expect(urls).toHaveLength(1); await off.close();
+    const failed = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: fakeNgit().bin }), run as never, new FakeNet(), async () => false);
+    expect((await failed.call('ngit_connect', { name: 'Ada', email: 'a@b.co' })).json.say).toMatch(/^Last step: open http/); await failed.close();
+  }, 30_000);
 });

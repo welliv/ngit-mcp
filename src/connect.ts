@@ -223,6 +223,21 @@ export class Connector {
 }
 
 export const publicState = (s: State) => s.state === 'waiting' || s.state === 'backup' ? { state: s.state } : s.state === 'failed' ? { state: s.state, code: s.code } : s;
+/** Open the backup page in the user's default browser. Best effort: true only if the opener started.
+ * No shell (argv only), and only our own backup URL is ever passed, which carries no secret. */
+export function openUrl(url: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform, spawnFn: typeof spawn = spawn): Promise<boolean> {
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/.test(url) || env.NGIT_MCP_OPEN === '0' || env.VITEST) return Promise.resolve(false);
+  const cmd: [string, string[]] | undefined = platform === 'darwin' ? ['open', [url]]
+    : platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : env.DISPLAY || env.WAYLAND_DISPLAY ? ['xdg-open', [url]] : undefined; // a box with no screen has no browser to open
+  if (!cmd) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const p = spawnFn(cmd[0], cmd[1], { stdio: 'ignore', detached: true, shell: false });
+      p.once('error', () => resolve(false)); p.once('spawn', () => { p.unref(); resolve(true); });
+    } catch { resolve(false); }
+  });
+}
 export const qrPng = (uri: string) => QRCode.toBuffer(uri, { type: 'png', margin: 2, scale: 6, errorCorrectionLevel: 'L' }).then((b) => b.toString('base64'));
 export const qrText = (uri: string) => QRCode.toString(uri, { type: 'utf8', margin: 2, errorCorrectionLevel: 'L' });
 
