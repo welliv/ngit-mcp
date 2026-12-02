@@ -34,7 +34,7 @@ const RO = { readOnlyHint: true, openWorldHint: true } as const;
 export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; fetch?: typeof fetch } = {}) {
   const runner = deps.runner ?? run;
   const reader = new Reader(cfg, runner, deps.pool, deps.fetch);
-  const server = new McpServer({ name: 'ngit-mcp', version: VERSION }, cfg.neverSign ? {} : { instructions: 'Reading needs no setup. To post anything for the user (PR, comment, issue), call ngit_connect first if ngit_plan is not listed; it shows them how to connect in one message.' });
+  const server = new McpServer({ name: 'ngit-mcp', version: VERSION }, cfg.neverSign ? {} : { instructions: 'Reading needs no setup. To post anything for the user (PR, comment, issue), call ngit_connect first if ngit_plan is not listed; it shows them how to connect, or sets up a new Nostr account, in the chat.' });
 
   const read = (name: string, description: string, extra: z.ZodRawShape, fn: (a: Json & { repo: string; fresh?: boolean }, r: RepoRef, t: () => Promise<Trust>) => Promise<unknown>) =>
     server.registerTool(name, { description, inputSchema: { repo, ...extra, fresh }, annotations: RO },
@@ -83,19 +83,46 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
     // prompt injection can perform), unless the operator passed --allow-signing.
     let shown: string | undefined, renewals = 0;
     const c = connector = new Connector(cfg, runner, () => gated.forEach((t) => t.enable()));
-    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity so you can open PRs, comment, etc. for them. Call it with no arguments and show the user `say` (and the QR image, or `qr_text` in a code block if you cannot show images). Then call it again with wait_s=50 until state is "connected". Never ask for or accept an nsec.', inputSchema: { wait_s: z.number().int().min(0).max(55).optional(), bunker: z.string().optional().describe('a bunker:// link the user pasted'), restart: z.boolean().optional().describe('new code / switch account'), use_git_config: z.boolean().optional().describe('only after the user agreed, when state is no_keychain') }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity so you can open PRs, comment, etc. for them. Call it with no arguments and show the user `say` verbatim (with the QR image, or `qr_text` in a code block if you cannot show images), then call again with wait_s=50 until state is "connected". If they are new to Nostr, pass name (and then email, "" if they skip) as `say` asks; it creates their account on this machine. Never ask for, accept or repeat an nsec.',
+      inputSchema: { wait_s: z.number().int().min(0).max(55).optional(), bunker: z.string().optional().describe('a bunker:// link the user pasted'),
+        new_user: z.boolean().optional().describe('they said they are new but gave no name'), name: z.string().optional().describe('new user: what people should call them'), email: z.string().optional().describe('new user: backup email, "" if they skip'),
+        confirm: z.boolean().optional().describe('only when the user said yes to state "confirm"'), backup: z.boolean().optional().describe('they want to back up or move their key'),
+        restart: z.boolean().optional().describe('new code / switch account / make a new account anyway'), use_git_config: z.boolean().optional().describe('only after the user agreed, when state is no_keychain') },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
       async (a) => {
         try {
+          const local = await c.localPage();
+          if (a.new_user && a.name === undefined) return text({ state: 'question', say: 'What should people call you?', next: 'Call ngit_connect with name=<their answer>.' });
+          if (a.name !== undefined) {
+            const name = Connector.checkName(a.name);
+            if (local && a.email === undefined) return text({ state: 'question', say: 'Email for your backup? (optional)', next: 'Call ngit_connect with the same name and email=<their answer>, or email="" if they skip.' });
+            const email = (a.email ?? '').trim();
+            if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return text({ state: 'question', say: 'That email doesn\'t look right. Try again, or say skip.' });
+            const prior = await c.whoami().catch(() => undefined);
+            if (prior && !a.restart) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with the same name/email and restart=true.' });
+            const st = await c.create(name);
+            if (st.state !== 'connected') return text({ state: 'failed', code: 'create_failed', say: 'I couldn\'t create your account just now. Say "try again".' }, true);
+            c.email = email || undefined;
+            return text({ state: 'connected', npub: st.npub, name, say: [
+              ...(email && local ? [`Last step: open ${local}backup and choose a backup password.`] : []),
+              `\u2713 You're on Nostr as ${who({ ...st, name })}. Nothing is posted until you approve it.`,
+              ...(!local ? ['Your key is kept on the machine running me, not in this chat.'] : [])].join('\n') });
+          }
+          if (a.backup) {
+            const w = c.st.state === 'connected' ? c.st : await c.whoami().catch(() => undefined);
+            return text({ state: 'backup', say: !w?.localKey ? 'Your key lives in your signer app, so back it up there.'
+              : local ? `Open ${local}backup to back up your key or move it to your phone.` : 'Your key is on the machine running me. To move it to your phone, run "ngit account export-keys" there.' });
+          }
           const before = c.st.state === 'waiting' ? c.st.uri : undefined;
-          let st = await c.connect({ ...(a.bunker ? { bunker: a.bunker } : {}), waitMs: (a.wait_s ?? 0) * 1000, restart: !!a.restart, useGitConfig: !!a.use_git_config });
+          let st = await c.connect({ ...(a.bunker ? { bunker: a.bunker } : {}), waitMs: (a.wait_s ?? 0) * 1000, restart: !!a.restart, useGitConfig: !!a.use_git_config, confirm: !!a.confirm });
           const expired = st.state === 'failed' && st.code === 'signer_timeout';
           renewals = a.wait_s ? renewals + (expired ? 1 : 0) : 0;
-          // fresh code in the same turn, but stop after two unanswered codes (they walked away, or are still in nstart)
-          if (expired && renewals > 2) return text({ state: 'paused', say: 'No rush. Say "connect" when you\'re ready. The account link keeps working.' });
+          // fresh code in the same turn, but stop after three unanswered codes (they walked away)
+          if (expired && renewals > 2) return text({ state: 'paused', say: 'No rush. Say "connect" when you\'re ready.' });
           if (expired) st = await c.connect({ restart: true });
           const fresh = st.state === 'waiting' && st.uri !== shown;
           if (st.state === 'waiting') shown = st.uri;
-          return await onboardView(c, st, fresh ? (a.wait_s && (before || expired) ? 'renewed' : 'new') : 'same');
+          return await onboardView(c, st, fresh ? (a.wait_s && (before || expired) ? 'renewed' : 'new') : 'same', local);
         } catch (e) { const err = e as { code?: string; message?: string }; return text({ state: 'failed', code: err.code ?? 'internal', say: String(err.message ?? e) }, true); }
       });
     const action = z.discriminatedUnion('action', [
@@ -109,36 +136,34 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
     ]);
     gated.push(server.registerTool('ngit_plan', { description: 'Step 1 of 2 for ANY write. Builds an exact plan (who signs, what text, which commits, the exact command) and returns a token. Publishes NOTHING. Show the plan to the user before ngit_commit.', inputSchema: { request: action }, annotations: { readOnlyHint: true, openWorldHint: false } },
       ({ request }) => guard(async () => { const { token, plan } = await s.plan(request as ActionInput); return { token, signer: plan.signer, repo: plan.repo, preview: plan.preview, commands: plan.steps.map((x) => [x.bin, ...x.args]), expires_in_s: Math.round(cfg.planTtlMs / 1000), next: 'Ask the user to approve, then call ngit_commit with this token. Their signer app will also ask.' }; })));
-    gated.push(server.registerTool('ngit_commit', { description: 'Step 2 of 2: execute a plan by token. Signs with the user\'s own signer (they approve on their device) and publishes publicly. Irreversible. Never retries by itself; calling it again with the same token reports progress and never publishes twice.', inputSchema: { token: z.string(), wait_ms: z.number().int().min(0).max(55_000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
+    gated.push(server.registerTool('ngit_commit', { description: 'Step 2 of 2: execute a plan by token. Signs with the user\'s signer (a signer app asks them on their device; a key created here signs without asking, so only commit what they approved) and publishes publicly. Irreversible. Never retries by itself; calling it again with the same token reports progress and never publishes twice.', inputSchema: { token: z.string(), wait_ms: z.number().int().min(0).max(55_000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } },
       ({ token, wait_ms }) => guard(() => s.commit(token, wait_ms))));
     if (cfg.readOnly) gated.forEach((t) => t.disable());
   }
   return { server, reader, signer, connector };
 }
 
+const who = (s: { npub: string; name?: string }) => { const short = `${s.npub.slice(0, 10)}…${s.npub.slice(-4)}`; return s.name ? `${s.name} (${short})` : short; };
+
 /** What the user sees. Every sentence earns its place; the agent shows `say` verbatim. */
-async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 'same') {
-  const who = (s: { npub: string; name?: string }) => { const short = `${s.npub.slice(0, 10)}…${s.npub.slice(-4)}`; return s.name ? `${s.name} (${short})` : short; };
+async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 'same', local: string | undefined) {
   if (st.state === 'connected') return text({ state: 'connected', npub: st.npub, ...(st.name ? { name: st.name } : {}),
     say: st.paired ? `\u2713 Connected as ${who(st)}. Nothing is posted until you approve it. Not you? Say "switch account".` : `You're already connected as ${who(st)}.` });
+  if (st.state === 'confirm') return text({ state: 'confirm', npub: st.npub, say: `You're signed in as ${who(st)}. Shall I post for you when you ask? You'll still approve every post.`, next: 'If they say yes, call ngit_connect with confirm=true.' });
   if (st.state === 'failed') {
     const say: Record<string, string> = {
       no_keychain: 'This computer has no keychain to keep the connection. Can I save it in your git settings instead? It\'s a link to your signer, not your key, and you can revoke it in the signer app.',
-      nstart_no_signer: 'Your account is ready, but this browser couldn\'t set up its signer. Open the same link in Chrome, Firefox or Safari to finish.',
       invalid_input: 'That doesn\'t look like a bunker:// link. Copy it again from your signer app.',
     };
     return text({ state: 'failed', code: st.code, say: say[st.code] ?? `Connecting didn't work: ${st.message.slice(0, 200)}. Say "try again" for a new code.` }, true);
   }
   if (st.state !== 'waiting') return text({ state: st.state });
-  const local = await c.localPage();
-  const nstart = c.nstartLink(local?.callback);
-  const say = view === 'same' ? `Still waiting. Scan the code with your signer app${local ? `, or open ${local.page}` : ''}.`
+  const say = view === 'same' ? `Still waiting. Scan the code with your signer app${local ? `, or open ${local}` : ''}.`
     : view === 'renewed' ? 'Here\'s a fresh code (the last one expired). Open your signer app first, then scan it.'
     : c.prior ? `You're signed in as ${who(c.prior)}. To let me post for you, scan this once with your signer app.`
-    : local ? `Scan this with your Nostr signer app.\nNew to Nostr? Create your account here (about 2 minutes): ${nstart}`
-    : `Scan this with your Nostr signer app.\nNew to Nostr? Create your account at ${nstart}, then scan this with a signer app such as Amber or nsec.app.`;
+    : 'Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I\'ll set you up here.';
   const waited = view === 'same';
-  const res = text({ state: 'waiting', say, pairing_code: st.uri, ...(local ? { page: local.page } : {}), nstart, ...(waited ? {} : { qr_text: await qrText(st.uri) }),
-    next: 'Show `say` to the user, with the QR image. Then call ngit_connect with wait_s=50 until state is "connected".' }, false, st.uri);
+  const res = text({ state: 'waiting', say, pairing_code: st.uri, ...(local ? { page: local } : {}), ...(waited ? {} : { qr_text: await qrText(st.uri) }),
+    next: 'Show `say` to the user, with the QR image. Then call ngit_connect with wait_s=50 until state is "connected". If they tell you their name instead, call ngit_connect with name.' }, false, st.uri);
   return waited ? res : { content: [...res.content, { type: 'image' as const, data: await qrPng(st.uri), mimeType: 'image/png' }] };
 }

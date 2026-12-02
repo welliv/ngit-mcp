@@ -1,135 +1,172 @@
 # Onboarding: connecting your Nostr identity, inside the chat
 
-Reading needs no setup. Writing (opening a PR, commenting, filing an issue) needs your identity,
-and the connector never sees your key. You connect a **signer**, an app that holds your key
-and asks you before it signs anything.
+Reading needs no setup. Writing (opening a PR, commenting, filing an issue) needs a Nostr
+identity. The connector never shows a key to the model, never asks for one, and refuses one
+if it is pasted.
 
 ## The design, in one sentence
 
-When you first ask for a write, the agent shows **one message that works for everyone**: a QR
-code for people who have a signer app, and a link for people who don't. Your action answers the
-question "are you new to Nostr?", so nobody has to answer it.
-
-Why not ask the question first? Asking costs a round trip and a decision, and an expert has to
-read past it. The message keeps your words, "New to Nostr?", as the label of the link.
+The first time you ask for a write, the agent shows **one message that works for everyone**:
+a QR code for people who have a signer app, and "just tell me your name" for people who don't.
+What you do next answers the question "are you new to Nostr?", so nobody has to be asked it.
 
 ## The script (exact words)
 
 **Expert (has Amber, nsec.app, Primal, …)**
 
-> **Agent:** Scan this with your Nostr signer app.
-> New to Nostr? Create your account here (about 2 minutes): ‹link›
+> **Agent:** Open your Nostr signer app and scan this.
+> New to Nostr? Just tell me your name and I'll set you up here.
 > ‹QR code›
 >
 > *(scan → approve in the signer app)*
 >
-> **Agent:** ✓ Connected as Ada (npub1kzd63…2t2w). Nothing is posted until you approve it. Not you? Say "switch account".
+> **Agent:** ✓ Connected as Welliv (npub1626pd…3hde). Nothing is posted until you approve it. Not you? Say "switch account".
 
-**Newcomer**
+Pasting a bunker link instead ("here's my bunker://…") connects in one call.
+
+**Newcomer: two questions, everything in the chat**
 
 > **Agent:** *(same first message)*
->
-> *(click the link → nstart: welcome → your name → save your backup → email, which you can skip → a signer is created for you → "Go back to ngit")*
->
-> **Browser:** ✓ You're connected. Signed in as Ada. Go back to your chat.
->
-> **Agent:** ✓ Connected as Ada (npub1…). Nothing is posted until you approve it. Not you? Say "switch account".
+> **User:** I'm new, call me Ada
+> **Agent:** Email for your backup? (optional)
+> **User:** ada@example.org
+> **Agent:** Last step: open ‹local page›/backup and choose a backup password.
+> ✓ You're on Nostr as Ada (npub1px5kw…j8f4). Nothing is posted until you approve it.
 
-**Pasting a bunker link instead:** "here's my bunker://…" gives ✓ Connected as … in one call.
+If the user only says "I'm new", the agent first asks "What should people call you?". That is
+question 1, and the email is question 2.
+
+If they skip the email ("skip"), the last message is just the ✓ line. There is no step
+outside the chat at all.
+
+The backup page is the only step outside the chat:
+1. Type a password twice.
+2. Click **Make my backup**.
+3. Then use one of:
+   - **Download**
+   - **Copy**
+   - **Email it to me** (opens your own mail app, already addressed to you)
+   - a QR code, which Amber or nsec.app can import ("move your key to your phone")
+
+**Hosted agent (`--no-local-page`): one question**
+
+> **User:** I'm new, I'm Cleo
+> **Agent:** ✓ You're on Nostr as Cleo (npub1p6et6…fm72). Nothing is posted until you approve it.
+> Your key is kept on the machine running me, not in this chat.
+
+There's no email question, because there's no page the user could open to set a password.
 
 ## Every failure
 
 | What happens | What the user sees |
 |---|---|
 | Still scanning, or the QR got lost | Still waiting. Scan the code with your signer app, or open ‹local page with a big QR›. |
-| Signer asleep: the scan was lost | Same as above. Re-scanning the same code once the app is open works (tested). |
-| Signer never answered (ngit gives up after 120 s) | Here's a fresh code (the last one expired). Open your signer app first, then scan it. ‹new QR, in the same turn› |
+| Approved, but the answer never arrived (seen live: signer asleep, or the relay dropped it) | Re-scanning the same code works while it is valid. After ngit's 120 s window: "Here's a fresh code (the last one expired). Open your signer app first, then scan it." The new QR comes in the same turn. |
+| Three codes expire unanswered | No rush. Say "connect" when you're ready. |
 | Wrong account | Every success names the account. "switch account" gives a new code. |
-| Already logged in with ngit | You're signed in as Ada (…). To let me post for you, scan this once with your signer app. *(With `--allow-signing`: "You're already connected as …")* |
-| Walked away / still in nstart after 3 expired codes | No rush. Say "connect" when you're ready. The account link keeps working. *(the agent stops polling; nstart's return address stays valid for the session, and finishing nstart still connects)* |
-| nstart finished without a signer (old browser, no WASM) | Your account is ready, but this browser couldn't set up its signer. Open the same link in Chrome, Firefox or Safari to finish. |
-| No OS keychain (headless Linux) | This computer has no keychain to keep the connection. Can I save it in your git settings instead? It's a link to your signer, not your key, and you can revoke it in the signer app. *(yes → a new code)* |
-| Someone pastes an nsec | That looks like a private key. Never share it, not even with me. Use a signer app instead. |
-| Bad bunker link | That doesn't look like a bunker:// link. Copy it again from your signer app. |
+| Already connected with a signer, new session | You're signed in as Ada (…). To let me post for you, scan this once with your signer app. |
+| Account made here, new session | You're signed in as Ada (…). Shall I post for you when you ask? You'll still approve every post. *(yes → `confirm`)* |
+| "I'm new" on a computer that already has an account | This computer already has a Nostr account: Bob (…). Use it, or make a new one? |
+| Bad email | That email doesn't look right. Try again, or say skip. |
+| Name too long or empty | Please give me a name of up to 50 characters. |
+| No OS keychain, signer login | This computer has no keychain to keep the connection. Can I save it in your git settings instead? … *(keys made here don't need this: ngit falls back to its own file store)* |
+| Someone pastes an nsec (as a bunker or a name) | That looks like a private key. Never share it, not even with me. Use a signer app instead. |
+| "Move my key to my phone" | Open ‹local page›/backup to back up your key or move it to your phone. *(hosted: "Your key is on the machine running me. To move it to your phone, run "ngit account export-keys" there.")* |
 
-## Counts (before → after)
+## Counts
 
-"Before" is the README flow from loop 10: read the README, open a terminal, run
-`ngit account login`, pick nostrconnect, scan, edit the host config to add `--allow-signing`,
-restart the host, then return to the chat. Newcomers had no path at all.
+| | Expert | Newcomer, local | Newcomer, hosted |
+|---|---|---|---|
+| Questions we ask | 0 | **2** (name, email) | **1** (name) |
+| User actions | scan + approve | 2 answers (+ password page if they gave an email) | 1 answer |
+| Leaves the chat | no | only for the backup password, and only with an email | no |
+| Tool calls | 2 | 2 | 1 |
+| Words we show | 38 | 20 + 5 + 28 | 20 + 27 |
+| Time (real ngit, local relay) | 0.3 s | 0.07 s | 0.06 s |
 
-| | Before (expert) | After (expert) | Before (newcomer) | After (newcomer) |
-|---|---|---|---|---|
-| Steps the user takes | 9 | **2** (scan, approve) | 15+ (find an app, make a key, then the 9) | **6** nstart screens + 1 click back |
-| Decisions | 4 (login method, which flag, config file, restart) | **0** | unbounded | **2** (name, backup password), email optional |
-| Leaves the chat | yes, terminal + config file | no | yes | one browser tab, then back |
-| Words read from us | README ≈ 120 | **34** | — | **34** (+ nstart's own text) |
-| Tool calls | — | 2 | — | 2 (the agent polls while you're in nstart) |
-| Time with the fake signer | — | 0.3 s | — | 0.25 s after nstart returns |
+The previous version sent newcomers to nstart.me: six screens in another tab, two decisions,
+and it couldn't return to hosted agents at all. The version before that had no newcomer path.
+Measurements are in `bench/onboard-walkthrough.txt`.
 
-Measured in `bench/onboard-walkthrough.txt` (real ngit, fake signer, netns). Human time is
-the scan for experts (about 10 s). nstart says its flow takes about 2 minutes.
+## How the key is made and used (and why this way)
 
-## How it works
+The connector runs **`ngit account create --name <name> --json`** on its own machine.
 
-- `ngit_connect` (no args) starts `ngit account login --nostrconnect --json`. It reads the
-  `nostrconnect://` URI from ngit's JSON-lines stderr and returns `say`, the QR as a PNG image,
-  `qr_text` for hosts that can't show images, the local page and the nstart link.
-  `ngit_connect {wait_s: 50}` waits and wakes on any outcome.
-- **Signing unlock.** `ngit_plan` and `ngit_commit` are registered but disabled until a pairing
-  completes in this session. The first success enables them and the host gets
-  `tools/list_changed`. That is a physical act on the user's own device, which no prompt
-  injection can perform (I1). `--allow-signing` keeps the old "on from the start" behaviour, and
-  `--read-only` removes `ngit_connect` and both signing tools.
-- **The local page** runs on `127.0.0.1:<random>/<128-bit token>/` and checks the Host header.
-  It has a big QR with live status, and `/back` is nstart's return address. nstart redirects
-  to `…/back#nostr-login=bunker://…`, the page strips the fragment from history and POSTs it to
-  `/login`, and the connector runs `ngit account login --bunker-url`.
-- **The nstart link:**
-  `https://nstart.me/?an=ngit&at=web&ac=<our /back>&afb=yes&aan=yes&aac=yes&asf=yes`
-  - forces the bunker step
-  - never returns an nsec or ncryptsec
-  - skips the follow step
+- **Key creation and storage.** ngit generates the key and puts it straight into its own
+  credential store: the OS keychain, or ngit's file store when there is no keychain. It also
+  publishes the profile.
+- **Never in the connector's output.** Its stdout is `{action:"created", npub, published}`,
+  and the connector never echoes ngit's output on this path.
+- **Signing.** ngit signs with that key like any local key. No bunker process has to stay
+  running.
 
-## nstart: what it supports, and its limits
+**Rejected alternatives:**
+- **A local NIP-46 bunker run by the connector.** It would need a long-lived key file of our
+  own, a process that must be up for every signature, and more code, all to hide a key that
+  ngit can already hold.
+- **`ngit account login --nsec-file` from a key we generate.** It works, but it means a key
+  in our memory and a temp file on disk, for no gain.
 
-Read from the source at commit 0e089c1 and run locally.
+**The one time the connector touches the key** is the backup page:
+1. The page POSTs the password to the connector, over 127.0.0.1 and from the page's own
+   origin.
+2. The connector reads the key with `ngit --signer <npub> account export-keys --secret`
+   through a pipe.
+3. It encrypts the key with NIP-49 (scrypt log_n 16), zeroes it, and returns the
+   `ncryptsec` to that browser page only.
 
-- **Steps:** welcome → yourself (name, picture, about) → download (backup of nsec or
-  ncryptsec, optional password) → email (optional, sends the ncryptsec through the nstart
-  server) → bunker → follow → back or finish. Keys are made in the browser and kept in
-  sessionStorage, which is cleared on return.
-- **App params:**
-  - `an`, `at` (web | popup | modal | android | ios) and `ac` are needed together; without
-    all three every app param is ignored.
-  - `afb`/`asb` force or skip the bunker step.
-  - `aan`/`aac` suppress returning the nsec or ncryptsec.
-  - `asf` skips follows; `s` suggests follows.
-  - `aa` sets the accent, `am` the theme, `al` the language, `rn` the referrer.
-  - `arr`/`awr` set relays. **Bug:** they are read swapped (`awr` → readRelays, `arr` →
-    writeRelays).
-- **Return value:** the bunker URI, else the ncryptsec (unless `aac`), else `null` (if
-  `aan`), else the nsec. For web/popup it is sent as `ac#nostr-login=<token>`; for modal it
-  is posted as `postMessage({type:'WIZARD_COMPLETE'})`.
-- **The bunker** is promenade (FROST 2-of-3, coordinator `wss://promenade.fiatjaf.com`), so it
-  needs WASM. The bunker key is not the user key. It supports connect, get_public_key and
-  sign_event but **no encrypt/decrypt**, which is enough for ngit (tested with a fake signer
-  that behaves the same way).
-- nstart sends analytics to its own server.
-- Without `ac`, the finish page shows the bunker as a QR on wide screens only.
+The model only ever sees the page's URL.
+
+**The profile.** ngit publishes kind 0 `{"name": …}` and a kind 10002 relay list to its
+default relays. We keep this because "What should people call you?" is only useful if people
+can see the name. In every test the relays are a local relay inside a network namespace.
+
+## Email backup: what we chose
+
+nstart emails the `ncryptsec` through its own server: `POST /send-email` on nstart.me, with
+`{to, ncryptsec, npub}` and a signed Nostr event with 20-bit proof of work as authorization.
+It is technically callable by anyone, but it is undocumented (it's not in nstart's
+APPS-INTEGRATION.md) and meant for nstart's own UI. Using it would mean borrowing someone
+else's mail server without asking, so we don't. We also don't run a mail service of our own. Instead the backup page gives the
+encrypted backup to the user and offers **"Email it to me"**, a `mailto:` link to the address
+they gave. Their own mail app sends it to themselves.
+
+The address is kept in memory only to fill that link. It is never stored or sent anywhere by
+us.
 
 ## Known limits
 
-- **Remote hosts.** If the MCP server doesn't run on the user's computer (a hosted agent), the
-  `127.0.0.1` return address can't be reached. With `--no-local-page` (`NGIT_MCP_REMOTE=1`) the
-  QR still works, since it goes over relays. Newcomers get a plain nstart link and are told to
-  scan with a signer app afterwards. A future MCP Apps view could embed nstart's modal and
-  hand back the bunker without it going through the model; that is not built.
-- **Elicitation is not used.** Hosts disagree on it (some auto-decline or don't support it),
-  and one message in plain chat works everywhere.
-- **ngit 3.2.0 keychain.** `--secret-storage file` is not honoured for remote-signer logins.
-  Without an OS keychain only `git-config` (plaintext) works, so we ask first.
+- **Keys made here sign without asking.** A signer app asks on your phone before every
+  signature; a key made by `ngit account create` doesn't. The gate is the plan → approve →
+  commit flow in the chat, plus the "Shall I post for you?" confirmation in later sessions.
+  For a second factor, move the key to your phone with the backup page and connect with the
+  QR.
+- **Prompt injection.** Injected text could ask the agent to "create an account". On a
+  computer with no account, that would make a throwaway identity and publish its profile. On
+  a computer that already has an account it is refused ("already has a Nostr account"). It
+  never touches an existing key.
+- **Where the key lives.** It lives on the machine that runs the connector. On a hosted agent
+  that is the host, and we say so in the chat. If the agent also has a shell on that machine,
+  the key is only as private as that shell is, because it could run `ngit account
+  export-keys` itself. The backup page adds nothing an agent with a shell doesn't already
+  have.
+- **Hosted agents.** There is no backup page (the user can't reach 127.0.0.1 on the host), so
+  moving the key to a phone means running `ngit account export-keys` on that machine.
+- **The lost first scan.** In the live test the approval of the first scan never reached
+  ngit. The URI already lists three relays (bucket.coracle.social, nos.lol, relay.ditto.pub),
+  so adding relays wasn't clearly the fix, and we couldn't reproduce it without the phone.
+  What we did:
+  - The first message now starts with "Open your Nostr signer app".
+  - The same code can be re-scanned.
+  - An expired code is replaced in the same turn.
+- **Elicitation is not used.** Hosts disagree on it, and plain chat works everywhere.
+- **The nstart link was removed.** With `--no-local-page` it lacked `at`/`ac`, so nstart
+  ignored all of `afb`/`aan`/`aac`/`asf`. On local hosts it worked, but it took the user out
+  of the chat for six screens. The in-chat wizard replaces it.
+- **ngit 3.2.0.** `--secret-storage file` is not honoured for remote-signer logins (the
+  `no_keychain` question). Keys from `account create` do fall back to the file store
+  correctly.
 - **Not tested for real:**
-  - a real promenade bunker or nstart.me (that would publish to public relays)
-  - a real phone signer
-  - QR rendering in each host's UI
+  - publishing a real profile to public relays
+  - a real phone importing the ncryptsec QR
+  - mail apps' handling of the `mailto:` body

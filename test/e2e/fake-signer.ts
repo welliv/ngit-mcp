@@ -73,7 +73,7 @@ export function fakeSigner(o: FakeSignerOpts = {}) {
       if (mode === 'never' || mode === 'reject' || (mode === 'asleep' && Date.now() < wakeAt)) return;
       send(client, { id: Math.random().toString(36).slice(2), result: secret }, false);
     },
-    /** A bunker:// URL this signer serves (what nstart hands back via promenade). */
+    /** A bunker:// URL this signer serves (promenade-style). */
     async bunker(relay: string) {
       const secret = bytesToHex(generateSecretKey()).slice(0, 16);
       await attach(relay, undefined, secret);

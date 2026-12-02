@@ -1,8 +1,8 @@
-// Onboarding invariants that need no network: the link we hand nstart, what we refuse to
-// touch, and what redaction lets through.
+// Onboarding invariants that need no network: what we refuse to touch, and what redaction
+// lets through.
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { generateSecretKey, nip19 } from 'nostr-tools';
+import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { Connector } from '../src/connect.js';
 import { text } from '../src/server.js';
 import { testConfig } from './fakes.js';
@@ -11,16 +11,6 @@ const hex = (n: number) => fc.uint8Array({ minLength: n / 2, maxLength: n / 2 })
 const never = async () => { throw new Error('must not run ngit'); };
 
 describe('onboarding', () => {
-  it('nstart link: always the safe params, any configured base, callback round-trips exactly', () => {
-    fc.assert(fc.property(fc.webUrl(), fc.option(fc.webUrl(), { nil: undefined }), (base, cb) => {
-      const c = new Connector(testConfig(['--nstart-url', base]), never as never, () => {});
-      const u = new URL(c.nstartLink(cb));
-      const q = Object.fromEntries(u.searchParams);
-      expect(q).toMatchObject({ an: 'ngit', afb: 'yes', aan: 'yes', aac: 'yes', asf: 'yes' }); // bunker forced, nsec/ncryptsec never returned
-      if (cb) expect([q.at, q.ac]).toEqual(['web', cb]); else expect(q.at ?? q.ac).toBeUndefined(); // nstart needs an+at+ac together
-    }), { numRuns: 200 });
-  });
-
   it('refuses anything that looks like a private key, without ever running ngit', async () => {
     const c = new Connector(testConfig(), never as never, () => {});
     const sk = generateSecretKey();
@@ -62,7 +52,7 @@ setTimeout(() => { console.log(JSON.stringify({ command_status: 'error', error: 
     const cfg = testConfig([], { NGIT_MCP_NGIT_BIN: bin });
     const s = await mcp(cfg, run as never, new FakeNet());
     const first = await s.call('ngit_connect', {});
-    expect(first.json.say).toMatch(/^Scan this with your Nostr signer app\.\nNew to Nostr\?/);
+    expect(first.json.say).toMatch(/^Open your Nostr signer app and scan this\.\nNew to Nostr\?/);
     const codes = new Set([first.json.pairing_code]);
     for (let i = 0; i < 2; i++) {
       const r = await s.call('ngit_connect', { wait_s: 2 });
@@ -71,9 +61,42 @@ setTimeout(() => { console.log(JSON.stringify({ command_status: 'error', error: 
     }
     expect(codes.size).toBe(3);
     const p = await s.call('ngit_connect', { wait_s: 2 });
-    expect(p.json).toMatchObject({ state: 'paused', say: 'No rush. Say "connect" when you\'re ready. The account link keeps working.' });
+    expect(p.json).toMatchObject({ state: 'paused', say: 'No rush. Say "connect" when you\'re ready.' });
     const again = await s.call('ngit_connect', {}); // the user came back
-    expect(again.json.say).toMatch(/^Scan this with your Nostr signer app\.\nNew to Nostr\?/); // the newcomer link is back
+    expect(again.json.say).toMatch(/^Open your Nostr signer app and scan this\.\nNew to Nostr\?/); // the newcomer offer is back
     await s.close();
   }, 30_000);
+});
+
+describe('I19: no secret ever reaches tool output, even from an ngit that leaks', () => {
+  it('random names/emails against an ngit that prints keys in every error and in export', async () => {
+    const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { connect: mcp, FakeNet } = await import('./fakes.js');
+    const { run } = await import('../src/run.js');
+    const sk = generateSecretKey(), nsec = nip19.nsecEncode(sk), hexsk = Buffer.from(sk).toString('hex');
+    const dir = mkdtempSync(join(tmpdir(), 'leaky-ngit-'));
+    const bin = join(dir, 'ngit');
+    // whoami says nothing exists until create; create fails half the time with the key in its output
+    writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs'), f = ${JSON.stringify(join(dir, 'made'))}, a = process.argv.slice(2).join(' ');
+if (a.startsWith('account whoami')) { console.log(JSON.stringify({ accounts: fs.existsSync(f) ? [{ active: true, npub: ${JSON.stringify(nip19.npubEncode(getPublicKey(sk)))}, name: 'x', signers: [{ active: true, type: 'local-key' }] }] : [] })); process.exit(0); }
+if (a.includes('export-keys')) { console.log(${JSON.stringify(nsec)}); process.exit(0); }
+if (a.startsWith('account create')) { if (Math.random() < 0.5) { console.error('error: key ${nsec} secret=${hexsk}'); console.log(JSON.stringify({ command_status: 'error', error: 'boom ${nsec}' })); process.exit(1); } fs.writeFileSync(f, ''); console.log(JSON.stringify({ command_status: 'ok', npub: 'x', debug: '${nsec}' })); process.exit(0); }
+console.error('${nsec}'); process.exit(1);
+`);
+    chmodSync(bin, 0o755);
+    await fc.assert(fc.asyncProperty(fc.string({ maxLength: 60 }), fc.option(fc.emailAddress(), { nil: '' }), fc.boolean(), async (name, email, remote) => {
+      const { rmSync } = await import('node:fs'); rmSync(join(dir, 'made'), { force: true });
+      const s = await mcp(testConfig(remote ? ['--no-local-page'] : [], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
+      const out: string[] = [];
+      for (const a of [{ name }, { name, email }, { name, email, restart: true }, { backup: true }, {}, { confirm: true }, { bunker: name }]) {
+        const r = await s.client.callTool({ name: 'ngit_connect', arguments: a }); out.push(JSON.stringify(r));
+      }
+      const all = out.join('\n');
+      expect(all).not.toContain(nsec); expect(all).not.toContain(hexsk); expect(all).not.toMatch(/nsec1[02-9ac-hj-np-z]{20}/);
+      await s.close();
+    }), { numRuns: 25 });
+  }, 120_000);
 });
