@@ -83,25 +83,32 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
     // prompt injection can perform), unless the operator passed --allow-signing.
     let shown: string | undefined, renewals = 0;
     const c = connector = new Connector(cfg, runner, () => gated.forEach((t) => t.enable()));
-    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity so you can open PRs, comment, etc. for them. Call it with no arguments and show the user `say` verbatim (with the QR image, or `qr_text` in a code block if you cannot show images), then call again with wait_s=50 until state is "connected". If they are new to Nostr, pass name (and then email, "" if they skip) as `say` asks; it creates their account on this machine. Never ask for, accept or repeat an nsec.',
+    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity. Call with no arguments, show `say` (and the QR, or `qr_text` if you cannot show images), then wait_s=50 until connected. For a new user, pass name and then email as `say` asks (email="" to skip). Never ask for, accept or repeat an nsec.',
       inputSchema: { wait_s: z.number().int().min(0).max(55).optional(), bunker: z.string().optional().describe('a bunker:// link the user pasted'),
-        new_user: z.boolean().optional().describe('they said they are new but gave no name'), name: z.string().optional().describe('new user: what people should call them'), email: z.string().optional().describe('new user: backup email, "" if they skip'),
+        new_user: z.boolean().optional().describe('they said they are new but gave no name'), name: z.string().optional().describe('new user: what people should call them'), email: z.string().optional().describe('new user: backup email, "" or "skip" to skip'),
         confirm: z.boolean().optional().describe('only when the user said yes to state "confirm"'), backup: z.boolean().optional().describe('they want to back up or move their key'),
         restart: z.boolean().optional().describe('new code / switch account / make a new account anyway'), use_git_config: z.boolean().optional().describe('only after the user agreed, when state is no_keychain') },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
       async (a) => {
         try {
           const local = await c.localPage();
-          if (a.new_user && a.name === undefined) return text({ state: 'question', say: 'What should people call you?', next: 'Call ngit_connect with name=<their answer>.' });
-          if (a.name !== undefined) {
-            const name = Connector.checkName(a.name);
-            if (local && a.email === undefined) return text({ state: 'question', say: 'Email for your backup? (optional)', next: 'Call ngit_connect with the same name and email=<their answer>, or email="" if they skip.' });
-            const email = (a.email ?? '').trim();
+          // restart with no name/email drops a pending wizard (they changed their mind). A new name replaces it.
+          if (a.restart && a.name === undefined && a.email === undefined) c.pendingName = undefined;
+          if (a.name !== undefined) c.pendingName = Connector.checkName(a.name);
+          const rawEmail = a.email; const emailIn = rawEmail !== undefined;
+          const email = emailIn ? (/^skip$/i.test(rawEmail.trim()) ? '' : rawEmail.trim()) : undefined;
+          const name = (a.name !== undefined || emailIn) ? c.pendingName : undefined;
+          const already = c.st.state === 'connected' && c.st.paired && !a.restart;
+          // a leftover email after they scanned instead must not start a new wizard
+          if (!already && (a.new_user || (emailIn && !name)) && !name) return text({ state: 'question', say: 'What should people call you?', next: 'Call ngit_connect with name=<their answer>.' });
+          if (name !== undefined && (a.name !== undefined || emailIn)) {
+            if (local && !emailIn) return text({ state: 'question', say: 'Email for your backup? (optional)', next: 'Call ngit_connect with email=<their answer>, or email="" if they skip.' });
             if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return text({ state: 'question', say: 'That email doesn\'t look right. Try again, or say skip.' });
             const prior = await c.whoami().catch(() => undefined);
-            if (prior && !a.restart) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with the same name/email and restart=true.' });
+            if (prior && !a.restart) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with restart=true.' });
             const st = await c.create(name);
             if (st.state !== 'connected') return text({ state: 'failed', code: 'create_failed', say: 'I couldn\'t create your account just now. Say "try again".' }, true);
+            c.pendingName = undefined;
             c.email = email || undefined;
             return text({ state: 'connected', npub: st.npub, name, say: [
               ...(email && local ? [`Last step: open ${local}backup and choose a backup password.`] : []),

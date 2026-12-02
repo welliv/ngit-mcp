@@ -34,7 +34,9 @@ Pasting a bunker link instead ("here's my bunker://…") connects in one call.
 > ✓ You're on Nostr as Ada (npub1px5kw…j8f4). Nothing is posted until you approve it.
 
 If the user only says "I'm new", the agent first asks "What should people call you?". That is
-question 1, and the email is question 2.
+question 1, and the email is question 2. After the email question, the name is remembered for
+the session, so the follow-up only needs the email (including "" or "skip"). A new name
+replaces it. Scanning the QR or saying "start over" drops it.
 
 If they skip the email ("skip"), the last message is just the ✓ line. There is no step
 outside the chat at all.

@@ -185,10 +185,46 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect(all).not.toMatch(/(nsec1|ncryptsec1)[02-9ac-hj-np-z]{20}/);
   }, 120_000);
 
+  it('email-only follow-up uses the pending name; a new name replaces it; restart or a scan drops it', async () => {
+    // The live bug: ngit_connect({name}) then {email:''} without the name fell through to "Still waiting".
+    const m = await mcp(); const sig = fakeSigner(); open.push(() => sig.close());
+    const q = await m.call('ngit_connect', { name: 'Ada' });
+    expect(q.json).toMatchObject({ state: 'question', say: 'Email for your backup? (optional)' });
+    expect(q.json.next).not.toMatch(/same name/);
+    const skip = await m.call('ngit_connect', { email: 'skip' }); // no name — this is the live-test call
+    expect(skip.json.say, skip.raw).toMatch(/^✓ You're on Nostr as Ada \(npub1.{5}….{4}\)\. Nothing is posted until you approve it\.$/);
+
+    const m2 = await mcp();
+    await m2.call('ngit_connect', { name: 'Ada' });
+    await m2.call('ngit_connect', { name: 'Eve' }); // changed their name before answering
+    const eve = await m2.call('ngit_connect', { email: '' });
+    expect(eve.json.say).toMatch(/^✓ You're on Nostr as Eve \(/);
+
+    const m3 = await mcp();
+    await m3.call('ngit_connect', { name: 'Ada' });
+    const again = await m3.call('ngit_connect', { restart: true }); // changed their mind: back to the QR
+    expect(again.json.state).toBe('waiting');
+    expect(again.json.say).toMatch(/^Open your Nostr signer app/);
+    const orphan = await m3.call('ngit_connect', { email: '' }); // pending name was dropped
+    expect(orphan.json.say).toBe('What should people call you?');
+
+    const m4 = await mcp();
+    const qr = await m4.call('ngit_connect');
+    await m4.call('ngit_connect', { name: 'Ada' });
+    await sig.scan(qr.json.pairing_code); // they scanned instead of answering the email
+    const c = await m4.call('ngit_connect', { wait_s: 50 });
+    expect(c.json).toMatchObject({ state: 'connected', npub: nip19.npubEncode(sig.userPk) });
+    expect(c.json.say).toMatch(/^✓ Connected as /);
+    expect(c.json.name ?? '').not.toBe('Ada');
+    const late = await m4.call('ngit_connect', { email: '' }); // too late: already connected via the signer
+    expect(late.json.state).toBe('connected');
+    expect(late.json.say).toMatch(/^✓ Connected as /);
+  }, 120_000);
+
   it('newcomer who skips email: no off-chat step at all', async () => {
     const m = await mcp();
     await m.call('ngit_connect', { name: 'Bob' });
-    const d = await m.call('ngit_connect', { name: 'Bob', email: '' });
+    const d = await m.call('ngit_connect', { email: '' }); // name is remembered from the question
     expect(d.json.say).toMatch(/^✓ You're on Nostr as Bob \(npub1.{5}….{4}\)\. Nothing is posted until you approve it\.$/);
     // a later "move my key to my phone" goes to the local page, never the chat
     expect((await m.call('ngit_connect', { backup: true })).json.say).toMatch(/^Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup to back up your key or move it to your phone\.$/);

@@ -33,6 +33,7 @@ export class Connector {
   private page: { server: Server; base: string; token: string } | undefined;
   private storage: string | undefined;
   email: string | undefined;  // only used to prefill the backup page's "email it to me" link
+  pendingName: string | undefined; // remembered after the email question, so a follow-up can omit the name
   backedUp = false;
   constructor(private cfg: Config, private runner: Runner, private onPaired: (npub: string) => void, private now = Date.now) { this.storage = cfg.secretStorage; }
 
@@ -51,7 +52,7 @@ export class Connector {
   private async finish(ok: boolean, out: string, err: string) {
     if (ok) {
       const w = await this.whoami().catch(() => undefined);
-      if (w) { this.st = { state: 'connected', ...w, paired: true }; this.onPaired(w.npub); return; }
+      if (w) { this.st = { state: 'connected', ...w, paired: true }; this.pendingName = undefined; this.onPaired(w.npub); return; }
       this.st = { state: 'failed', code: 'not_connected', message: 'paired, but ngit shows no active account' }; return;
     }
     const o = classify({ code: 1, stdout: out, stderr: err, timedOut: false, ms: 0 });
@@ -134,7 +135,7 @@ export class Connector {
         const w = await this.whoami().catch(() => undefined);
         if (w && !this.cfg.readOnly) { this.st = { state: 'connected', ...w, paired: false }; return this.st; }
         if (w?.localKey) { // no device to scan with: the user's yes in chat is the gate
-          if (o.confirm) { this.st = { state: 'connected', ...w, paired: true }; this.onPaired(w.npub); } else this.st = { state: 'confirm', ...w };
+          if (o.confirm) { this.st = { state: 'connected', ...w, paired: true }; this.pendingName = undefined; this.onPaired(w.npub); } else this.st = { state: 'confirm', ...w };
           return this.st;
         }
         this.prior = w;

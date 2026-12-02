@@ -100,3 +100,58 @@ console.error('${nsec}'); process.exit(1);
     }), { numRuns: 25 });
   }, 120_000);
 });
+
+describe('pending name after the email question', () => {
+  it('email-only ("" or "skip") completes the account; a new name replaces it; restart drops it', async () => {
+    const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { connect: mcp, FakeNet } = await import('./fakes.js');
+    const { run } = await import('../src/run.js');
+    const { getPublicKey, generateSecretKey, nip19 } = await import('nostr-tools');
+    const dir = mkdtempSync(join(tmpdir(), 'pending-name-'));
+    const bin = join(dir, 'ngit');
+    const made = join(dir, 'made');
+    const sk = generateSecretKey(), npub = nip19.npubEncode(getPublicKey(sk));
+    writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs'), f = ${JSON.stringify(made)}, a = process.argv.slice(2).join(' ');
+if (a.startsWith('account whoami')) {
+  const acc = fs.existsSync(f) ? [{ active: true, npub: ${JSON.stringify(npub)}, name: fs.readFileSync(f,'utf8'), signers: [{ active: true, type: 'local-key' }] }] : [];
+  console.log(JSON.stringify({ accounts: acc })); process.exit(0);
+}
+if (a.startsWith('account create')) {
+  const i = a.indexOf('--name'); const name = process.argv[process.argv.indexOf('--name') + 1];
+  fs.writeFileSync(f, name); console.log(JSON.stringify({ command_status: 'ok', npub: ${JSON.stringify(npub)}, name })); process.exit(0);
+}
+if (a.includes('login') && a.includes('--nostrconnect')) {
+  const pk = require('crypto').randomBytes(32).toString('hex');
+  console.error(JSON.stringify({ type: 'action_required', action: 'signer_pairing', details: { uri: 'nostrconnect://' + pk + '?relay=ws%3A%2F%2F127.0.0.1%3A9&secret=abc' } }));
+  setTimeout(() => process.exit(1), 30_000);
+  return;
+}
+process.exit(1);
+`);
+    chmodSync(bin, 0o755);
+    const s = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
+    const q = await s.call('ngit_connect', { name: 'Ada' });
+    expect(q.json).toMatchObject({ state: 'question', say: 'Email for your backup? (optional)' });
+    expect(q.json.next).toBe('Call ngit_connect with email=<their answer>, or email="" if they skip.');
+    const done = await s.call('ngit_connect', { email: 'skip' });
+    expect(done.json.say).toMatch(/^✓ You're on Nostr as Ada \(/);
+    await s.close();
+
+    const { rmSync } = await import('node:fs'); rmSync(made, { force: true });
+    const s2 = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
+    await s2.call('ngit_connect', { name: 'Ada' });
+    await s2.call('ngit_connect', { name: 'Eve' });
+    expect((await s2.call('ngit_connect', { email: '' })).json.say).toMatch(/^✓ You're on Nostr as Eve \(/);
+    await s2.close();
+
+    rmSync(made, { force: true });
+    const s3 = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
+    await s3.call('ngit_connect', { name: 'Ada' });
+    expect((await s3.call('ngit_connect', { restart: true })).json.state).toBe('waiting');
+    expect((await s3.call('ngit_connect', { email: '' })).json.say).toBe('What should people call you?');
+    await s3.close();
+  }, 30_000);
+});

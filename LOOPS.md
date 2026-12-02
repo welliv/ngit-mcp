@@ -365,3 +365,15 @@ Script: `test/e2e/explore/walkthrough.ts`. Output: `bench/onboard-walkthrough.tx
 - **Prompt injection** can at most create a throwaway account on a machine with none. It
   can't replace an existing identity, and it never sees the key (I19).
 - **Full runs:** unit 59/59 (exit 0), e2e 27/27 (exit 0).
+
+## Loop 17 — remember the name after the email question
+- Live bug (`wizard.mjs`, HOME=home3): `ngit_connect({name:'test'})` asked for the email, then
+  `ngit_connect({email:''})` without the name fell through to "Still waiting. Scan the code…".
+  Repeating the name worked (and published a profile to public relays).
+- Fix: the pending name is kept for the session. An email-only follow-up (including `""` or
+  `"skip"`) finishes the account. A new name replaces it. `restart` or a completed QR scan
+  drops it, so a leftover email cannot create a second account. The tool description is shorter,
+  and `next` no longer says to repeat the name.
+- Tests: unit (fake ngit) + e2e (real ngit, local relay) for email-only, a renamed follow-up,
+  restart, and scanning instead.
+- **Full runs:** unit 60/60 (exit 0), e2e 28/28 (exit 0).

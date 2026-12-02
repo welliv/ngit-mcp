@@ -135,9 +135,9 @@ changes. Raw numbers are in `bench/` (`npm run bench`).
 ## Tests
 
 ```bash
-npm test               # 59 tests (25 property suites, a 5,040-run model check of the
+npm test               # 60 tests (25 property suites, a 5,040-run model check of the
                        # signing protocol, the real server process); fakes, no network (≈55 s)
-./test/e2e/run.sh      # 27 tests: real ngit + git-remote-nostr + real signatures with a
+./test/e2e/run.sh      # 28 tests: real ngit + git-remote-nostr + real signatures with a
                        # throwaway key, against a local relay AND a local GRASP server
                        # (relay + git smart-HTTP enforcing GRASP push rules), inside a
                        # network namespace with NO internet (needs unshare)
