@@ -66,7 +66,7 @@ export class Signer {
   }
 
   async plan(a: ActionInput): Promise<{ token: string; plan: Plan }> {
-    const ref = this.reader.ref(a.repo);
+    const ref = await this.reader.ref(a.repo);
     const scratch = this.reader.scratch(ref);
     const cwd = 'checkout' in a ? a.checkout : scratch;
     if (!cwd.startsWith('/')) throw new ToolError('invalid_input', 'checkout must be an absolute path');
@@ -152,7 +152,7 @@ export class Signer {
 
   /** Has an event matching the plan already reached the repo's relays (since planning)? */
   async reconcile(p: Plan, sinceSec: number): Promise<NEvent | undefined> {
-    const idx = await this.reader.index(this.reader.ref(p.repo));
+    const idx = await this.reader.index(await this.reader.ref(p.repo));
     await idx.sync();
     const t0 = sinceSec - 1;
     return idx.store.all().find((e) => e.pubkey === p.idem.author && e.created_at >= t0 && p.idem.kinds.includes(e.kind)

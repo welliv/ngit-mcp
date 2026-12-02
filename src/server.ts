@@ -20,20 +20,20 @@ export async function guard(fn: () => Promise<unknown>) {
   }
 }
 
-const repo = z.string().describe('nostr://<npub>/<relay>/<identifier> or naddr1...');
+const repo = z.string().describe('nostr://<npub or name@domain>/<relay>/<identifier>, or naddr1...');
 const fresh = z.boolean().optional().describe('force a network refresh instead of serving the live cache');
 const RO = { readOnlyHint: true, openWorldHint: true } as const;
 
-export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } = {}) {
+export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; fetch?: typeof fetch } = {}) {
   const runner = deps.runner ?? run;
-  const reader = new Reader(cfg, runner, deps.pool);
+  const reader = new Reader(cfg, runner, deps.pool, deps.fetch);
   const server = new McpServer({ name: 'ngit-mcp', version: VERSION });
 
   const read = (name: string, description: string, extra: z.ZodRawShape, fn: (a: Json & { repo: string; fresh?: boolean }, r: RepoRef, t: () => Promise<Trust>) => Promise<unknown>) =>
     server.registerTool(name, { description, inputSchema: { repo, ...extra, fresh }, annotations: RO },
       ((a: Json & { repo: string }) => guard(async () => {
         // fn starts its own fetch first; trust then joins it (single-flight) or runs alongside.
-        const r = reader.ref(a.repo); let tp: Promise<Trust> | undefined; const t = () => (tp ??= reader.trust(r));
+        const r = await reader.ref(a.repo); let tp: Promise<Trust> | undefined; const t = () => (tp ??= reader.trust(r));
         const res = fn(a, r, t); t(); return res;
       })) as never);
   const meta = (m: Record<string, unknown>) => ({ _meta: m });
@@ -56,22 +56,16 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
     return { ...(shape(out.data, '', await t()) as Json), ...meta(m) };
   });
 
-  server.registerTool('ngit_pr_diff', { description: 'The code change of a PR: diffstat + unified diff (merge-base..tip), fetched from its git servers.', inputSchema: { repo, id: z.string(), max_bytes: z.number().int().min(1000).max(2_000_000).optional() }, annotations: RO },
-    ({ repo: rp, id, max_bytes }) => guard(async () => {
-      const r = reader.ref(rp);
-      const [d, t] = await Promise.all([reader.prDiff(r, id, max_bytes), reader.trust(r)]);
-      return shape(d, d.author, t);
-    }));
-
-  server.registerTool('ngit_activity', { description: 'What happened since a time: new PRs/issues, comments, status changes, PR updates (live). Use to watch for replies.', inputSchema: { repo, since: z.number().int().optional().describe('unix seconds; default: last 7 days'), id: z.string().optional().describe('only activity on this PR/issue') }, annotations: RO },
-    ({ repo: rp, since, id }) => guard(async () => {
-      const r = reader.ref(rp);
-      const [idx, t] = await Promise.all([reader.index(r), reader.trust(r)]);
-      if (Date.now() / 1000 - idx.lastSync > cfg.maxAgeMs / 1000) await idx.sync();
-      const root = id ? hexId(assertEventId(id)) : undefined;
-      const ev = idx.activity(since ?? Math.floor(Date.now() / 1000) - 7 * 86400, root);
-      return { events: shape(ev, '', t), count: ev.length, relays: idx.relays };
-    }));
+  read('ngit_pr_diff', 'The code change of a PR: diffstat + unified diff (merge-base..tip), fetched from its git servers.', { id: z.string(), max_bytes: z.number().int().min(1000).max(2_000_000).optional() }, async (a, r, t) => {
+    const d = await reader.prDiff(r, String(a.id), a.max_bytes as number | undefined);
+    return shape(d, d.author, await t());
+  });
+  read('ngit_activity', 'What happened since a time: new PRs/issues, comments, status changes, PR updates (live). Use to watch for replies.', { since: z.number().int().optional().describe('unix seconds; default: last 7 days'), id: z.string().optional().describe('only activity on this PR/issue') }, async (a, r, t) => {
+    const idx = await reader.index(r);
+    if (a.fresh || Date.now() / 1000 - idx.lastSync > cfg.maxAgeMs / 1000) await idx.sync();
+    const ev = idx.activity((a.since as number | undefined) ?? Math.floor(Date.now() / 1000) - 7 * 86400, a.id ? hexId(assertEventId(String(a.id))) : undefined);
+    return { events: shape(ev, '', await t()), count: ev.length, relays: idx.relays };
+  });
 
   let signer: Signer | undefined;
   if (!cfg.readOnly) {

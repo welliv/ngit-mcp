@@ -18,6 +18,34 @@ export function normRelay(r: string): string {
   return u.replace(/\/+$/, '');
 }
 
+const NIP05_RE = /^nostr:\/\/([a-z0-9._-]{1,64})@((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63})\//i;
+/** NIP-05 owner names (nostr://alice@example.com/<relay>/<id>) → the npub form. https only,
+ * 5 s timeout, 64 KB cap, results cached for an hour. */
+export class Nip05 {
+  private cache = new Map<string, { hex: string; at: number }>();
+  constructor(private fetchFn: typeof fetch = fetch) {}
+  async resolve(url: string): Promise<string> {
+    const m = NIP05_RE.exec(url.trim());
+    if (!m) return url;
+    const [, name, domain] = m as unknown as [string, string, string];
+    const key = `${name}@${domain}`.toLowerCase(), hit = this.cache.get(key);
+    let hex = hit && Date.now() - hit.at < 3_600_000 ? hit.hex : undefined;
+    if (!hex) {
+      let body: { names?: Record<string, unknown> };
+      try {
+        const res = await this.fetchFn(`https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(name)}`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+        const text = await res.text();
+        if (!res.ok || text.length > 65_536) throw new Error(`HTTP ${res.status}`);
+        body = JSON.parse(text);
+      } catch (e) { throw new InputError(`could not resolve ${key} (NIP-05): ${(e as Error).message}`); }
+      const v = body?.names?.[name] ?? body?.names?.[name.toLowerCase()];
+      if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) throw new InputError(`${key} is not a valid NIP-05 name`);
+      hex = v; this.cache.set(key, { hex, at: Date.now() });
+    }
+    return url.trim().replace(NIP05_RE, `nostr://${nip19.npubEncode(hex)}/`);
+  }
+}
+
 /** Parse nostr://<npub>/<relay>/<id>, nostr://<npub>/<id> or naddr1... */
 export function parseRepo(input: string): RepoRef {
   const s = input.trim();
@@ -30,7 +58,7 @@ export function parseRepo(input: string): RepoRef {
   const m = /^nostr:\/\/([^/\s]+)\/(?:([^/\s]+)\/)?([^/\s]+)\/?$/.exec(s);
   if (!m) throw new InputError('repo must be nostr://<npub>/<relay>/<identifier>, nostr://<npub>/<identifier> or naddr1...');
   const [, who, relay, id] = m as unknown as [string, string, string | undefined, string];
-  if (!NPUB_RE.test(who)) throw new InputError('repo owner must be an npub (NIP-05 names are not resolved)');
+  if (!NPUB_RE.test(who)) throw new InputError('repo owner must be an npub or a NIP-05 name@domain');
   const pubkey = nip19.decode(who).data as string;
   const identifier = decodeURIComponent(id);
   if (!identifier || /[\0\s]/.test(identifier)) throw new InputError('invalid repository identifier');

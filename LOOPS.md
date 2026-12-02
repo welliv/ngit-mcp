@@ -142,3 +142,24 @@ Bugs found:
 - The signing e2e's dedupe test is now honest fault injection. The real runner really
   publishes, then reports a timeout; the retry reconciles against the real relay and gets
   `already_published`, with exactly one comment. Before, it ran the argv by hand.
+
+## Loop 8 — NIP-05 owners
+- `nostr://alice@example.com/<relay>/<id>` now works anywhere a repo is accepted.
+- It resolves through `https://<domain>/.well-known/nostr.json?name=<name>` with these limits:
+  - https only, no redirects, 5 s timeout, 64 KB cap
+  - the name must map to 64-hex
+  - the domain must end in a letter TLD, so no IPs and no `localhost`
+  - results are cached for an hour
+- The URL is then rewritten to the npub form, so plans, tokens and the cache key all use the
+  canonical owner.
+- Live, read-only check (`scripts/nip05-live.ts`):
+  - `nostr://dan@gitworkshop.dev/relay.ngit.dev/ngit` → 5 PRs
+  - `_@danconwaydev.com` → the same repo
+  - an unknown name → `invalid_input`
+- 4 new tests cover:
+  - the exact URL fetched and caching
+  - identity on npub URLs (300 runs)
+  - bad answers rejected
+  - path, port, IP and userinfo tricks never fetched
+- `ngit_pr_diff` and `ngit_activity` moved onto the shared `read()` helper, which gives
+  `activity` `fresh:true`.

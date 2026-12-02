@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { nip19 } from 'nostr-tools';
 import { run as realRun, readEnv, classify, RETRYABLE, type RunResult, type RunOpts, type Outcome } from './run.js';
 import { SWRCache } from './cache.js';
-import { parseRepo, RepoIndex, makePool, type Pool, type RepoRef } from './nostr.js';
+import { parseRepo, RepoIndex, makePool, Nip05, type Pool, type RepoRef } from './nostr.js';
 import { assertEventId, hexId, type Trust } from './safety.js';
 import type { Config } from './config.js';
 
@@ -25,15 +25,17 @@ export const fetchable = (u: string, local = false) => /^https:\/\//.test(u) || 
 export class Reader {
   readonly cache: SWRCache<Outcome>;
   private indexes = new Map<string, Promise<RepoIndex>>();
+  readonly nip05: Nip05;
   private pool: Pool | undefined;
   readonly calls: string[][] = []; // audit of every argv the read path spawned
-  constructor(readonly cfg: Config, private runner: Runner = realRun, pool?: Pool) {
+  constructor(readonly cfg: Config, private runner: Runner = realRun, pool?: Pool, fetchFn?: typeof fetch) {
     this.cache = new SWRCache<Outcome>(cfg.maxAgeMs);
     this.pool = pool;
+    this.nip05 = new Nip05(fetchFn);
   }
 
-  ref(repo: string): RepoRef {
-    const r = parseRepo(repo);
+  async ref(repo: string): Promise<RepoRef> {
+    const r = parseRepo(await this.nip05.resolve(repo));
     if (this.cfg.repoAllowlist && !this.cfg.repoAllowlist.some((a) => { try { return parseRepo(a).key === r.key; } catch { return false; } }))
       throw new ToolError('repo_not_allowed', 'repository is not in --repo-allowlist');
     return r;
