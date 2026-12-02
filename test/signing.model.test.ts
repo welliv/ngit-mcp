@@ -206,3 +206,17 @@ describe('merge pushes to the remote that is this repository (found in review)',
     expect(w.signer.executions.map((e) => e.argv[0] === 'git' ? 'push' : e.argv.includes('merge') ? 'merge' : '?')).toEqual(['merge', 'push', 'push']);
   });
 });
+
+describe('plan-time duplicate warning (after a restart the old job is gone)', () => {
+  it('a matching recent event is flagged in the preview but never blocks', async () => {
+    const w = world(['ok', 'ok']);
+    const req: ActionInput = { action: 'comment', repo: REPO, on: 'issue', id: w.root.id, body: 'same words' };
+    const a = await w.signer.plan(req);
+    expect(a.plan.preview.possible_duplicate).toBeUndefined();
+    await w.signer.commit(a.token);
+    const b = await w.signer.plan(req);
+    expect(String(b.plan.preview.possible_duplicate)).toMatch(/already published/);
+    expect((await w.signer.commit(b.token)).state).toBe('done');
+    expect(published(w.net, [1111])).toBe(2);
+  });
+});

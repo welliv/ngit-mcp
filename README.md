@@ -56,7 +56,8 @@ nsec.app. Optional flags:
 | `--warm <repo>` | Preloads a repo at startup, so the first call is instant. |
 | `--lockdown` | Hides text from people who are not maintainers or in `--allow-npub`. |
 | `--allow-npub <npub>` | Marks extra people as trusted. |
-| `--repo-allowlist <repo,…>` | Refuses every other repo. |
+| `--repo-allowlist <repo,…>` | Refuses every other repo. Entries must use npub or naddr form. |
+| `--allow-local-git` | Lets `ngit_pr_diff` fetch over plain http from 127.0.0.1 or localhost, for a local GRASP server. Off by default, because PR clone URLs are chosen by whoever opened the PR. |
 | `--state-dir <dir>` | Where caches live (default `~/.local/state/ngit-mcp`). |
 
 ## Tools
@@ -71,7 +72,7 @@ nsec.app. Optional flags:
 | `ngit_plan` | *(signing)* Builds an exact plan and token for pr_open, pr_update, comment, issue_create, status, label or merge. Publishes nothing. |
 | `ngit_commit` | *(signing)* Runs a plan by token. Your signer app asks you to approve. Call it again with the same token to check progress; it never publishes twice. |
 
-Every read accepts `fresh: true` to force a network round trip.
+Every read accepts `fresh: true` to force a network round trip. Repos can be written as `nostr://<npub>/<relay>/<id>`, `naddr1…`, or with a NIP-05 owner such as `nostr://dan@gitworkshop.dev/relay.ngit.dev/ngit`.
 
 ## Demo (real output, read-only, against a public repo)
 
@@ -103,12 +104,12 @@ server    ← {state:"done", attempt:1, result:{…}}
 
 | Tool | Raw `ngit` CLI | ngit-mcp cold | ngit-mcp warm p50 | with `--warm`, first call |
 |---|---|---|---|---|
-| repo | 545–1361 ms | 1093 ms | 0.34 ms | 6 ms |
-| pr list | ≈570 ms | 570 ms | 0.23 ms | 1 ms |
-| pr view | ≈560 ms | 538 ms | 0.25 ms | — |
-| issue list | ≈560 ms | 572 ms | 0.16 ms | 1 ms |
-| pr diff | (no equivalent) | 1455 ms | 1.4 ms | — |
-| activity | (no equivalent) | 1 ms | 0.5 ms | — |
+| repo | 545–1361 ms | 1215 ms | 0.22 ms | 7 ms |
+| pr list | ≈570 ms | 540 ms | 0.35 ms | 1 ms |
+| pr view | ≈560 ms | 553 ms | 0.44 ms | — |
+| issue list | ≈560 ms | 539 ms | 0.12 ms | 1 ms |
+| pr diff | (no equivalent) | 1484 ms | 1.5–1.9 ms | — |
+| activity | (no equivalent) | 2 ms | 0.6 ms | — |
 
 A cold read is ngit itself, because ngit stays the source of truth. Every later read is served from
 memory and refreshed in the background. A live relay subscription marks it stale as soon as anything
@@ -117,19 +118,30 @@ changes. Raw numbers are in `bench/` (`npm run bench`).
 ## Tests
 
 ```bash
-npm test               # 40 tests / 21 property suites, uses fakes, no network (≈45 s)
-./test/e2e/run.sh      # real ngit + real signatures, throwaway key, local relay,
-                       # inside a network namespace with NO internet (needs unshare)
+npm test               # 55 tests (25 property suites, a 5,040-run model check of the
+                       # signing protocol, the real server process); fakes, no network (≈55 s)
+./test/e2e/run.sh      # 16 tests: real ngit + git-remote-nostr + real signatures with a
+                       # throwaway key, against a local relay AND a local GRASP server
+                       # (relay + git smart-HTTP enforcing GRASP push rules), inside a
+                       # network namespace with NO internet (needs unshare)
 ```
 
-`INVARIANTS.md` lists the 11 invariants, how each is proved or checked, and the 7 bugs
-that property testing and model checking found. `LOOPS.md` is the build diary.
+The e2e covers the whole PR lifecycle: open → diff → update (revision) → stale-plan refusal →
+comment → draft/ready → merge and publish. It also checks that a rogue push is rejected by the
+GRASP rules.
+`INVARIANTS.md` lists the 15 invariants, how each is proved or checked, and the 12 bugs that
+the tests found. `LOOPS.md` is the build diary.
 
 ## Limitations
 
-- Repo owners must be given as an npub or naddr. NIP-05 names (`alice@example.com`) are not resolved.
-- A cold read costs one ngit call (about 0.55–1.1 s). Use `--warm` for the repos you care about.
-- `pr_open`, `pr_update` and `merge` have been model-checked with fakes. They have not yet run
-  end to end against a local git server; comment, issue, label and status have.
-- The signer is whichever ngit account is active in your environment.
+- A cold read costs one ngit call (about 0.55–1.2 s). Use `--warm` for the repos you care about.
+- The signer is whichever ngit account is active in your environment. The connector never
+  holds keys, and it has only been tested with throwaway keys. It has not been tested with a
+  real phone signer.
+- Plans live in memory. After a restart, make a new plan. The new plan warns
+  (`possible_duplicate`) if you published a matching event in the last 10 minutes.
+- The GRASP server used in the e2e is a minimal test implementation written for this project,
+  not ngit-grasp itself. ngit 3.2.0 and git-remote-nostr are the real thing.
+- `ngit_pr_diff` fetches from https clone URLs named in the PR. That means it can reach any
+  https host the PR author chose, but only to read git objects.
 - Short lowercase words (≤20 letters, such as status values) are left unfenced by design.

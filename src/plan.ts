@@ -145,6 +145,10 @@ export class Signer {
       }
     }
     const plan: Plan = { ...base, steps, idem: { ...idem, author: signerHex }, preview, ...(expect_head ? { expect_head, checkout: cwd } : {}) };
+    // Informational only (never blocks): a matching event by this signer in the last 10 minutes,
+    // e.g. after a server restart lost the earlier job. The user decides.
+    const dup = await this.reconcile(plan, plan.created_at - 600).catch(() => undefined);
+    if (dup) plan.preview.possible_duplicate = `you already published a matching event ${nip19.neventEncode({ id: dup.id })} ${plan.created_at - dup.created_at}s ago; commit only if you mean to do it again`;
     const token = tokenOf(plan);
     this.plans.set(token, plan);
     if (this.plans.size > 200) this.plans.delete(this.plans.keys().next().value!);

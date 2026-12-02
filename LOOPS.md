@@ -199,3 +199,14 @@ Bugs found in review, each with a test that fails on the old code:
 - Process note: since loop 6 vitest had been *reporting* these as "Unhandled Errors" while
   every test passed. I only grepped the pass counts, not the exit code. Runs now check
   `exit=0`.
+
+## Loop 10 — final review loop
+- Restarts lose plans, and since loop 7 a first attempt no longer reconciles. So a user who
+  re-plans after a crash could repeat an action that already went out. `ngit_plan` now looks
+  for a matching event by the same signer in the last 10 minutes and adds
+  `preview.possible_duplicate`. It is informational only, so A→B→A still works and the user
+  decides. Covered by a test.
+- Full runs: unit tests 55/55 (exit 0, no unhandled errors), e2e 16/16 (exit 0), benchmarks in
+  `bench/v5*.txt`.
+- One more review pass over plan/commit, reads, NIP-05 and the process lifecycle found nothing
+  else material. Stopping here.
