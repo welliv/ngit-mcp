@@ -401,3 +401,73 @@ Script: `test/e2e/explore/walkthrough.ts`. Output: `bench/onboard-walkthrough.tx
   responses. New invariant I20.
 - **Full runs:** unit 62/62, e2e 28/28 (both exit 0).
 
+
+## Loop 19 — "be delusional": 1 answer, 2 clicks, every bug a test
+The owner asked for "as exceptional as possible" using the be-delusional method: name the tame
+ceiling, pick an order-of-magnitude target, lock a hard invariant, prove it or show the floor.
+Targets: newcomer = 1 chat answer + 1–2 page clicks with the backup still mandatory; delete 50%
+of the code; turn every fixed bug into a test; check every invariant.
+Hard rules: every test green, no plain nsec anywhere, no secret in any output, offline only.
+
+**Measured, not counted by hand** (`bench/newcomer.ts`, now a test, I25):
+
+| Newcomer | Loop 18 | Loop 19 |
+|---|---|---|
+| Chat answers | 2 | **1** |
+| Page | 2 typed + 5 clicks | 2 typed + **2 clicks** |
+| Tool calls | 4 | 3 |
+| Words to read (chat + page + email) | 203 | **131** (−35%) |
+
+- **One answer.** The opener says "Reply with your name and email." The tool takes both in one call,
+  or either alone, in any order. Partial answers are kept (I21).
+- **Two clicks.** "Email me my backup" creates the account, encrypts the key and opens the mail app
+  in one click. "I sent it, and my passphrase is saved" replaces two ticks and a Finish button.
+  The "saved" checkbox is folded into that button.
+- **Floor (2 typed + 2 clicks):** the passphrase twice is the rule; a page can't send mail, so
+  one click starts it; `mailto:` reports nothing back, so one click must say it was sent.
+- **Fewer words.** Removed the lines that repeat what the user just did ("Your encrypted backup is
+  in your email" after they sent it) or what the page already says.
+- **The mail is built by the connector,** not page script, so it is tested: exactly npub +
+  ncryptsec, to the chat address (I23).
+- **Page locked down:** CSP with script hashes, own origin only, no form fields with names (I22).
+  Checked in real headless Chrome; with a wrong hash the Chrome test fails.
+
+Bugs found while doing this, each with a test that fails on the loop-18 code:
+21. **The email was lost on a restart.** The resumed page's mail link had no recipient (it was a
+    documented limit). The marker now keeps npub + email until the backup is confirmed.
+22. **A name after the email re-asked the email.** `[{email}, {name}]` → "Email for your backup?".
+    Found by the new order-independence property (I21).
+
+**Hosted newcomers: kept the refusal, with a proof.** A hosted agent signs on the host. Key on the
+host means the passphrase or the ncryptsec must cross the chat (the model reads it) or a host page
+(none, by definition). Encrypting to a browser key sent through the chat fails too: the model picks
+the key it passes, so an injected model swaps in its own. Key in the browser means signing only
+while a tab is open, so the user needs a signer app anyway, which is what we already say. Details
+in ONBOARDING.md.
+
+**Every bug is a test (I26).** `test/regressions.test.ts` maps #1–#22 to one test each. A meta-test
+fails if any `#N` in LOOPS.md or INVARIANTS.md has no registered test. Unnumbered bugs from loops
+11–17 got numbers (#16–#20). New tests for #6, #14, #16, #17, #19, #21, #22.
+
+**No secret on any surface (I24).** Random sessions mixing chat calls, pasted bunkers and keys, page
+POSTs and hosted/local mode, against a fake ngit that prints secrets in every error. Checked for
+the nsec, hex key, passphrases, ncryptsec and any bunker/nostrconnect secret except our own pairing
+code. It has teeth: with redaction switched off it fails within 20 runs. The first version didn't
+(our code never echoed the fake's output), so the fake now fails bunker logins and pairings with
+secrets in the message.
+
+**Radical subtraction: 50% not reached; floor measured.**
+- Line coverage over unit + e2e is 97.4% (698 of 717 lines). At most 19 lines are never run, all
+  error branches (naddr of the wrong kind, a NIP-05 network error, the real relay pool's live mode).
+  So there is no dead half to delete.
+- Line-deletion mutants (delete one line, run the onboarding unit tests): a sample of the first
+  ~60 of 143 in `connect.ts` and ~20 of 56 in the `ngit_connect` handler before the run was stopped
+  for time. Every survivor was a type or comment line (the compiler catches those), or behaviour
+  pinned only by the real-ngit e2e (the pairing process lifecycle, refusing a key typed as a name,
+  the signing tools). None was deletable.
+- Source LOC 1233 → 1235. The new behaviour (mailto in TS, CSP, pending email, email in the
+  marker) cost about as much as the removals (saved box, email field, old page steps).
+- Tests got shorter where they repeated themselves: one shared fake ngit (`fakeNgit` in
+  `test/fakes.ts`) replaced three copies; `connect.test.ts` went 183 → 170 LOC with 3 more tests.
+
+**Full runs:** unit + e2e together in the network namespace, 105/105 (76 unit + 29 e2e), exit 0, with coverage.

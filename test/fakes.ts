@@ -1,7 +1,7 @@
 // Test doubles: an in-memory relay network and a scripted ngit/git emulator.
 import { matchFilter } from 'nostr-tools/filter';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -139,4 +139,41 @@ export async function connect(cfg: Config, runner: ReturnType<typeof fakeRunner>
     return { raw: r.content[0]!.text, json: JSON.parse(r.content[0]!.text) as Record<string, any>, isError: !!r.isError };
   };
   return { ...built, client, call, close: () => { built.connector?.close(); return client.close(); } };
+}
+
+/** A fake `ngit` binary for onboarding tests (offline, temp dir). It keeps one account in a file:
+ * `account create` makes it (a local key), `login --bunker-url` makes it (a remote signer),
+ * `export-keys --secret` prints its nsec like the real one. `login --nostrconnect` prints a
+ * pairing code, then hangs (`hang`) or expires after 150 ms (`expire`). With `leak`, every
+ * error and every create prints the key and other secrets, and create, bunker logins and some
+ * pairings fail with those secrets in the error message. */
+export function fakeNgit(o: { pairing?: 'hang' | 'expire'; leak?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-ngit-'));
+  const bin = join(dir, 'ngit'), made = join(dir, 'made');
+  const sk = generateSecretKey(), nsec = nip19.nsecEncode(sk), hex = Buffer.from(sk).toString('hex'), npub = nip19.npubEncode(getPublicKey(sk));
+  const bunkerSecret = 'b0' + Buffer.from(generateSecretKey()).toString('hex').slice(0, 30);
+  const leak = o.leak ? `error: key ${nsec} secret=${hex} bunker://${'2'.repeat(64)}?relay=wss://r.example&secret=${bunkerSecret}` : '';
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs'), f = ${JSON.stringify(made)}, a = process.argv.slice(2).join(' '), leak = ${JSON.stringify(leak)};
+const acc = () => fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : undefined;
+if (a.startsWith('account whoami')) { const x = acc(); console.log(JSON.stringify({ accounts: x ? [{ active: true, npub: ${JSON.stringify(npub)}, name: x.name, signers: [{ active: true, type: x.type }] }] : [] })); process.exit(0); }
+if (a.startsWith('account create')) {
+  if (leak && Math.random() < 0.5) { console.error(leak); console.log(JSON.stringify({ command_status: 'error', error: 'boom ' + leak })); process.exit(1); }
+  fs.writeFileSync(f, JSON.stringify({ name: process.argv[process.argv.indexOf('--name') + 1], type: 'local-key' }));
+  console.log(JSON.stringify({ command_status: 'ok', npub: ${JSON.stringify(npub)}, debug: leak })); process.exit(0);
+}
+if (a.includes('export-keys')) { console.log(${JSON.stringify(nsec)}); process.exit(0); }
+if (a.includes('--bunker-url')) { if (leak && Math.random() < 0.5) { console.log(JSON.stringify({ command_status: 'error', error: 'bunker refused: ' + leak })); process.exit(1); } fs.writeFileSync(f, JSON.stringify({ name: 'Signer user', type: 'remote-signer' })); console.log('{"command_status":"ok"}'); process.exit(0); }
+if (a.includes('--nostrconnect')) {
+  console.error(JSON.stringify({ type: 'action_required', action: 'signer_pairing', details: { uri: 'nostrconnect://' + require('crypto').randomBytes(32).toString('hex') + '?relay=ws%3A%2F%2F127.0.0.1%3A9&secret=' + require('crypto').randomBytes(8).toString('hex') } }));
+  if (leak && Math.random() < 0.3) setTimeout(() => { console.log(JSON.stringify({ command_status: 'error', error: 'relay said: ' + leak })); process.exit(1); }, 100);
+  else if (${JSON.stringify(o.pairing ?? 'hang')} === 'expire') setTimeout(() => { if (leak) console.error(leak); console.log(JSON.stringify({ command_status: 'error', error: 'remote signer did not respond in time: deadline has elapsed' })); process.exit(1); }, 150);
+  else setTimeout(() => process.exit(1), 30000);
+  return;
+}
+if (leak) console.error(leak);
+process.exit(1);
+`);
+  chmodSync(bin, 0o755);
+  return { bin, dir, made, sk, nsec, hex, npub, bunkerSecret, reset: () => rmSync(made, { force: true }) };
 }

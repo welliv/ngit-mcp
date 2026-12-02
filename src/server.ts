@@ -83,33 +83,33 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
     // prompt injection can perform), unless the operator passed --allow-signing.
     let shown: string | undefined, renewals = 0;
     const c = connector = new Connector(cfg, runner, () => gated.forEach((t) => t.enable()));
-    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity. Call with no arguments, show `say` (and the QR, or `qr_text` if you cannot show images), then wait_s=50 until connected. For a new user, pass name and then email as `say` asks (both required), show them the page link, then wait_s=50 until connected. Never ask for, accept or repeat an nsec.',
+    server.registerTool('ngit_connect', { description: 'Connect the user\'s Nostr identity. Call with no arguments, show `say` (and the QR, or `qr_text` if you cannot show images), then wait_s=50 until connected. For a new user, pass their name and email (both required; pass whichever they gave, `say` asks for the rest), show them the page link, then wait_s=50 until connected. Never ask for, accept or repeat an nsec.',
       inputSchema: { wait_s: z.number().int().min(0).max(55).optional(), bunker: z.string().optional().describe('a bunker:// link the user pasted'),
-        new_user: z.boolean().optional().describe('they said they are new but gave no name'), name: z.string().optional().describe('new user: what people should call them'), email: z.string().optional().describe('new user: their email (required, the backup is sent there)'),
+        new_user: z.boolean().optional().describe('they said they are new but gave no name or email'), name: z.string().optional().describe('new user: what people should call them'), email: z.string().optional().describe('new user: their email (required, the backup is sent there)'),
         confirm: z.boolean().optional().describe('only when the user said yes to state "confirm"'), backup: z.boolean().optional().describe('they want to back up or move their key'),
         restart: z.boolean().optional().describe('new code / switch account / make a new account anyway'), use_git_config: z.boolean().optional().describe('only after the user agreed, when state is no_keychain') },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
       async (a) => {
         try {
           const local = await c.localPage();
-          // restart with no name/email drops a pending wizard (they changed their mind). A new name replaces it.
-          if (a.restart && a.name === undefined && a.email === undefined) c.pendingName = undefined;
-          if (a.name !== undefined) c.pendingName = Connector.checkName(a.name);
-          const emailIn = a.email !== undefined;
-          const email = emailIn ? a.email!.trim() : undefined;
-          const name = (a.name !== undefined || emailIn) ? c.pendingName : undefined;
+          // A newcomer's answers are remembered until the wizard starts, so any follow-up can omit what
+          // they already said. restart with neither drops them (they changed their mind).
+          if (a.restart && a.name === undefined && a.email === undefined) c.pending = {};
+          if (a.name !== undefined) c.pending.name = Connector.checkName(a.name);
+          const email = a.email?.trim();
+          if (email !== undefined && EMAIL.test(email)) c.pending.email = email;
           const already = c.st.state === 'connected' && c.st.paired && !a.restart;
-          // a leftover email after they scanned instead must not start a new wizard
-          if (!already && (a.new_user || (emailIn && !name)) && !name) return text({ state: 'question', say: 'What should people call you?', next: 'Call ngit_connect with name=<their answer>.' });
-          if (name !== undefined && (a.name !== undefined || emailIn)) {
+          // a leftover answer after they scanned instead must not start a new wizard
+          if (!already && (a.new_user || a.name !== undefined || email !== undefined)) {
             // The backup is mandatory and needs a page on this computer; a hosted agent has none.
-            if (!local) return text({ state: 'unavailable', say: 'I can\'t set up a new account from here: the backup step needs a page on your own computer. Create an account in a signer app such as Amber or nsec.app, then scan the code.', next: 'Call ngit_connect with no arguments to show the QR.' });
-            if (!emailIn) return text({ state: 'question', say: 'Email for your backup?', next: 'Call ngit_connect with email=<their answer>.' });
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email!)) return text({ state: 'question', say: /^(skip|no|)$/i.test(email!) ? 'I need your email: your encrypted backup goes there, and it\'s the only way back in if you lose this device. What is it?' : 'That email doesn\'t look right. Try again.' });
+            if (!local) { c.pending = {}; return text({ state: 'unavailable', say: 'I can\'t set up a new account from here: the backup step needs a page on your own computer. Create an account in a signer app such as Amber or nsec.app, then scan the code.', next: 'Call ngit_connect with no arguments to show the QR.' }); }
+            const { name, email: mail } = c.pending;
+            if (!name) return text({ state: 'question', say: mail || email !== undefined ? 'What should people call you?' : 'Your name and email?', next: 'Call ngit_connect with what they gave: name and/or email.' });
+            if (!mail) return text({ state: 'question', say: email === undefined ? 'Email for your backup?' : /^(skip|no|)$/i.test(email) ? 'I need your email: your encrypted backup goes there, and it\'s the only way back in if you lose this device. What is it?' : 'That email doesn\'t look right. Try again.', next: 'Call ngit_connect with email=<their answer>.' });
             const prior = await c.whoami().catch(() => undefined);
-            if (prior && !a.restart && c.pendingNpub() !== prior.npub) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with restart=true.' });
-            c.begin(name, email!, prior && !a.restart ? prior.npub : undefined);
-            c.pendingName = undefined;
+            if (prior && !a.restart && c.unfinished()?.npub !== prior.npub) return text({ state: 'exists', npub: prior.npub, say: `This computer already has a Nostr account: ${who(prior)}. Use it, or make a new one?`, next: 'Use it: call ngit_connect with no arguments. New one: call again with restart=true.' });
+            c.begin(name, mail, prior && !a.restart ? prior.npub : undefined);
+            c.pending = {};
             return await onboardView(c, c.st, 'new', local);
           }
           if (a.backup) {
@@ -147,13 +147,14 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
   return { server, reader, signer, connector };
 }
 
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const who = (s: { npub: string; name?: string }) => { const short = `${s.npub.slice(0, 10)}…${s.npub.slice(-4)}`; return s.name ? `${s.name} (${short})` : short; };
 
 /** What the user sees. Every sentence earns its place; the agent shows `say` verbatim. */
 async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 'same', local: string | undefined) {
-  if (st.state === 'backup') return text({ state: 'backup', say: view === 'same' ? `Still waiting for your backup. Open ${local}backup` : `Almost there. Open ${local}backup and choose a passphrase.`,
+  if (st.state === 'backup') return text({ state: 'backup', say: `${view === 'same' ? 'Still waiting for your backup:' : 'Last step:'} open ${local}backup`,
     next: 'Show `say`, then call ngit_connect with wait_s=50 until connected.' });
-  if (st.state === 'connected' && st.created) return text({ state: 'connected', npub: st.npub, name: st.name, say: `\u2713 You're on Nostr as ${who(st)}. Your encrypted backup is in your email. Nothing is posted until you approve it.` });
+  if (st.state === 'connected' && st.created) return text({ state: 'connected', npub: st.npub, name: st.name, say: `\u2713 You're on Nostr as ${who(st)}. Nothing is posted until you approve it.` });
   if (st.state === 'connected') return text({ state: 'connected', npub: st.npub, ...(st.name ? { name: st.name } : {}),
     say: st.paired ? `\u2713 Connected as ${who(st)}. Nothing is posted until you approve it. Not you? Say "switch account".` : `You're already connected as ${who(st)}.` });
   if (st.state === 'confirm') return text({ state: 'confirm', npub: st.npub, say: `You're signed in as ${who(st)}. Shall I post for you when you ask? You'll still approve every post.`, next: 'If they say yes, call ngit_connect with confirm=true.' });
@@ -168,10 +169,10 @@ async function onboardView(c: Connector, st: State, view: 'new' | 'renewed' | 's
   const say = view === 'same' ? `Still waiting. Scan the code with your signer app${local ? `, or open ${local}` : ''}.`
     : view === 'renewed' ? 'Here\'s a fresh code (the last one expired). Open your signer app first, then scan it.'
     : c.prior ? `You're signed in as ${who(c.prior)}. To let me post for you, scan this once with your signer app.`
-    : local ? 'Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I\'ll set you up here.'
+    : local ? 'Open your Nostr signer app and scan this.\nNew to Nostr? Reply with your name and email.'
     : 'Open your Nostr signer app and scan this.\nNew to Nostr? Create an account in a signer app such as Amber or nsec.app, then scan.';
   const waited = view === 'same';
   const res = text({ state: 'waiting', say, pairing_code: st.uri, ...(local ? { page: local } : {}), ...(waited ? {} : { qr_text: await qrText(st.uri) }),
-    next: 'Show `say` to the user, with the QR image. Then call ngit_connect with wait_s=50 until state is "connected".' + (local ? ' If they give their name instead, call ngit_connect with name.' : '') }, false, st.uri);
+    next: 'Show `say` to the user, with the QR image. Then call ngit_connect with wait_s=50 until state is "connected".' + (local ? ' If they give their name or email instead, call ngit_connect with name and/or email.' : '') }, false, st.uri);
   return waited ? res : { content: [...res.content, { type: 'image' as const, data: await qrPng(st.uri), mimeType: 'image/png' }] };
 }

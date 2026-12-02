@@ -66,7 +66,7 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect(r.json.pairing_code).toMatch(/^nostrconnect:\/\/[0-9a-f]{64}\?/); // exempt from redaction: it IS the deliverable
     expect(r.image && Buffer.from(r.image, 'base64').subarray(1, 4).toString()).toBe('PNG');
     expect(r.json.qr_text).toContain('█');
-    expect(r.json.say).toBe("Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here.");
+    expect(r.json.say).toBe('Open your Nostr signer app and scan this.\nNew to Nostr? Reply with your name and email.');
     expect(r.raw).not.toMatch(/nstart/);
     await sig.scan(r.json.pairing_code);
     const c = await m.call('ngit_connect', { wait_s: 50 });
@@ -172,7 +172,7 @@ d('e2e onboarding (isolated network, fake signer)', () => {
   it('newcomer: name, required email, passphrase page, mail, confirm: connected only then; backup is NIP-49 log_n 16 ksb 2; no secret in any output', async () => {
     const m = await mcp(); const relayBefore = relay.received.length;
     const open1 = await m.call('ngit_connect');
-    expect(open1.json.say).toBe('Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I\'ll set you up here.');
+    expect(open1.json.say).toBe('Open your Nostr signer app and scan this.\nNew to Nostr? Reply with your name and email.');
     const q2 = await m.call('ngit_connect', { name: 'Ada Lovelace' });
     expect(q2.json).toMatchObject({ state: 'question', say: 'Email for your backup?' });
     // the email cannot be skipped
@@ -181,32 +181,34 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect(await accounts(m.home)).toBe(0);
     const d = await m.call('ngit_connect', { email: 'ada@example.org' });
     expect(d.json.state).toBe('backup');
-    expect(d.json.say).toMatch(/^Almost there\. Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup and choose a passphrase\.$/);
+    expect(d.json.say).toMatch(/^Last step: open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
     const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(d.json.say)![1]!;
     // nothing exists yet: no key, no profile, writing locked
     expect(await accounts(m.home)).toBe(0); expect(relay.received.length).toBe(relayBefore); expect(await m.tools()).not.toContain('ngit_plan');
     const html = await (await fetch(`${page}backup`)).text();
-    for (const s of ['If you lose this passphrase, nobody, including us, can recover your account.', 'I saved my passphrase somewhere safe', 'I sent it, and I can see it in my inbox or sent folder', 'Your Nostr account', 'type=password']) expect(html).toContain(s);
+    for (const s of ['Lose it and nobody can recover your account, not even us.', 'Email me my backup', 'I sent it, and my passphrase is saved', 'type=password']) expect(html).toContain(s);
     expect(html).not.toMatch(/nsec1/);
     // token, host and origin checks
     expect((await fetch(page.replace(/[0-9a-f]{32}/, '0'.repeat(32)) + 'backup')).status).toBe(404);
     const foreign = await new Promise<number>((ok) => { const u = new URL(`${page}backup`); request({ host: u.hostname, port: u.port, path: u.pathname, headers: { host: 'evil.example' } }, (r) => { r.resume(); ok(r.statusCode!); }).end(); });
     expect(foreign).toBe(421); // DNS rebinding
-    expect((await post(page, 'backup', { password: PASS, saved: true }, 'http://evil.example')).status).toBe(403);
+    expect((await post(page, 'backup', { password: PASS }, 'http://evil.example')).status).toBe(403);
     expect((await post(page, 'confirm', { sent: true }, 'http://evil.example')).status).toBe(403);
     for (const r of ['nsec', 'export', 'key', 'download']) expect((await fetch(`${page}${r}`)).status).toBe(404); // no plain-nsec route
     // passphrase rules (server side), each failure creates nothing
     const bad = async (b: object) => (await (await post(page, 'backup', b)).json()).error;
-    expect(await bad({ password: 'short', saved: true })).toBe('Use at least 12 characters. A few random words work well.');
-    expect(await bad({ password: 'aaaaaaaaaaaaaaaa', saved: true })).toBe('Mix it up a little: that one repeats too much.');
-    expect(await bad({ password: PASS, saved: false })).toBe('Please tick the box to say you saved your passphrase.');
-    expect(await bad({ password: 'x'.repeat(300), saved: true })).toBe('That passphrase is too long.');
+    expect(await bad({ password: 'short' })).toBe('Use at least 12 characters. A few random words work well.');
+    expect(await bad({ password: 'aaaaaaaaaaaaaaaa' })).toBe('Mix it up a little: that one repeats too much.');
+    expect(await bad({ password: 'x'.repeat(300) })).toBe('That passphrase is too long.');
     expect((await post(page, 'confirm', { sent: true })).status).toBe(400); // nothing to confirm yet
     expect(await accounts(m.home)).toBe(0);
     // poll like QR pairing while the user works on the page
     const polling = until(m.call, (x) => x.json.state === 'connected', 2);
-    const b = await (await post(page, 'backup', { password: PASS, saved: true })).json();
-    expect(Object.keys(b).sort()).toEqual(['email', 'ncryptsec', 'npub']); expect(b.email).toBe('ada@example.org');
+    const b = await (await post(page, 'backup', { password: PASS })).json();
+    expect(Object.keys(b).sort()).toEqual(['mailto', 'ncryptsec', 'npub']);
+    const mail = new URL(b.mailto); // to the user, from their own mail app: npub + ncryptsec, nothing else secret
+    expect(mail.protocol + mail.pathname).toBe('mailto:ada@example.org');
+    const body = mail.searchParams.get('body')!; expect(body).toContain(b.npub); expect(body).toContain(b.ncryptsec); expect(body).not.toMatch(/nsec1/); expect(body).not.toContain(PASS);
     expect(await accounts(m.home)).toBe(1); expect(await m.tools()).not.toContain('ngit_plan'); // key exists, still locked
     const nsec = await exportKey(m.home); const sk = nip19.decode(nsec as `nsec1${string}`).data;
     expect(b.npub).toBe(nip19.npubEncode(getPublicKey(sk)));
@@ -218,12 +220,12 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect(relay.received.some((e: any) => e?.kind === 0 && e.pubkey === getPublicKey(sk) && JSON.parse(e.content).name === 'Ada Lovelace')).toBe(true);
     expect((await post(page, 'confirm', { sent: true })).status).toBe(200);
     const done = await polling;
-    expect(done.json.say).toMatch(/^✓ You're on Nostr as Ada Lovelace \(npub1.{5}….{4}\)\. Your encrypted backup is in your email\. Nothing is posted until you approve it\.$/);
+    expect(done.json.say).toMatch(/^✓ You're on Nostr as Ada Lovelace \(npub1.{5}….{4}\)\. Nothing is posted until you approve it\.$/);
     expect(await m.tools()).toContain('ngit_plan');
     await signedIssue(m, sk);
     // a later "back up again" uses the same page, and needs a fresh passphrase
     expect((await m.call('ngit_connect', { backup: true })).json.say).toBe(`Open ${page}backup to make a fresh backup of your key.`);
-    const b2 = await (await post(page, 'backup', { password: 'another long passphrase', saved: true })).json();
+    const b2 = await (await post(page, 'backup', { password: 'another long passphrase' })).json();
     expect(Buffer.from(nip49.decrypt(b2.ncryptsec, 'another long passphrase')).equals(Buffer.from(sk))).toBe(true);
     // no secret ever reached the model
     const all = seen.join('\n');
@@ -233,16 +235,17 @@ d('e2e onboarding (isolated network, fake signer)', () => {
 
   it('abandoning after the passphrase does not unlock writing, even in a later session; finishing does', async () => {
     const m = await mcp(); const page = await wizard(m, 'Dan');
-    await post(page, 'backup', { password: PASS, saved: true }); // account exists now, email never confirmed
+    await post(page, 'backup', { password: PASS }); // account exists now, email never confirmed
     m.built.connector?.close();
     const s2 = await sessionOn(m.home);
     const r = await s2.call('ngit_connect');
-    expect(r.state).toBe('backup'); expect(r.say).toMatch(/^Still waiting for your backup\. Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
+    expect(r.state).toBe('backup'); expect(r.say).toMatch(/^Still waiting for your backup: open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
     expect((await s2.call('ngit_connect', { confirm: true })).state).toBe('backup'); // chat cannot skip it
     expect(await s2.tools()).not.toContain('ngit_plan');
     const p2 = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(r.say)![1]!;
     expect((await post(p2, 'confirm', { sent: true })).status).toBe(400); // must re-make the backup in this session first
-    expect((await post(p2, 'backup', { password: PASS, saved: true })).status).toBe(200);
+    const resumed = await post(p2, 'backup', { password: PASS }); expect(resumed.status).toBe(200);
+    expect(new URL((await resumed.json()).mailto).pathname).toBe('ada@example.org'); // the address survived the restart (#18)
     expect((await post(p2, 'confirm', { sent: true })).status).toBe(200);
     expect((await s2.call('ngit_connect')).state).toBe('connected');
     expect(await s2.tools()).toContain('ngit_plan');
@@ -256,7 +259,7 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect((await m.call('ngit_connect', { name: 'Ada' })).json.say).toBe('Email for your backup?');
     expect((await m.call('ngit_connect', { name: 'Eve' })).json.say).toBe('Email for your backup?'); // a new name replaces the old
     const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec((await m.call('ngit_connect', { email: 'eve@example.org' })).json.say)![1]!; // no name: the live-test call
-    await post(page, 'backup', { password: PASS, saved: true }); await post(page, 'confirm', { sent: true });
+    await post(page, 'backup', { password: PASS }); await post(page, 'confirm', { sent: true });
     expect((await m.call('ngit_connect')).json.say).toMatch(/as Eve \(/);
     const m3 = await mcp(); await m3.call('ngit_connect', { name: 'Zed' }); await m3.call('ngit_connect', { restart: true });
     expect((await m3.call('ngit_connect', { email: 'z@example.org' })).json.say).toBe('What should people call you?'); // pending name was dropped

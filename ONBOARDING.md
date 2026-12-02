@@ -7,16 +7,16 @@ if it is pasted.
 ## The design, in one sentence
 
 The first time you ask for a write, the agent shows **one message that works for everyone**:
-a QR code for people who have a signer app, and "just tell me your name" for people who don't.
-What you do next answers the question "are you new to Nostr?", so nobody has to be asked it.
-A newcomer's email and encrypted backup are mandatory: the account isn't done until the backup is in their own inbox.
+a QR code for people who have a signer app, and "reply with your name and email" for people who don't.
+What you do next answers "are you new to Nostr?", so nobody has to be asked it.
+A newcomer's encrypted backup is mandatory: the account isn't done until it's in their own inbox.
 
 ## The script (exact words)
 
 **Expert (has Amber, nsec.app, Primal, …)**
 
 > **Agent:** Open your Nostr signer app and scan this.
-> New to Nostr? Just tell me your name and I'll set you up here.
+> New to Nostr? Reply with your name and email.
 > ‹QR code›
 >
 > *(scan → approve in the signer app)*
@@ -25,64 +25,74 @@ A newcomer's email and encrypted backup are mandatory: the account isn't done un
 
 Pasting a bunker link instead ("here's my bunker://…") connects in one call.
 
-**Newcomer: two questions in the chat, then one page. The email backup is mandatory**
+**Newcomer: one answer in the chat, then one page**
 
 > **Agent:** *(same first message)*
-> **User:** I'm new, call me Ada
-> **Agent:** Email for your backup?
-> **User:** ada@example.org
-> **Agent:** Almost there. Open ‹local page›/backup and choose a passphrase.
+> **User:** Ada, ada@example.org
+> **Agent:** Last step: open ‹local page›/backup
 >
-> *(on the page: passphrase twice, tick "I saved my passphrase", Continue; "Open my email app", send; tick "I sent it…", Finish. The agent polls with `wait_s=50`.)*
+> *(on the page: passphrase twice → **Email me my backup** → press Send in the mail app → **I sent it, and my passphrase is saved**. The agent polls with `wait_s=50`.)*
 >
-> **Agent:** ✓ You're on Nostr as Ada (npub1d8s78…sstl). Your encrypted backup is in your email. Nothing is posted until you approve it.
+> **Agent:** ✓ You're on Nostr as Ada (npub1d8s78…sstl). Nothing is posted until you approve it.
 
-**The email can't be skipped.** If the user says "skip" or "no" or sends nothing, the agent says one line and asks again:
+**Partial answers are fine.** The agent passes whatever the user gave and asks only for what's missing,
+in any order: "Email for your backup?" or "What should people call you?". "I'm new" alone gets "Your name and email?".
+Everything already said is remembered for the session (I21). "Start over" or scanning the QR drops it.
+
+**The email can't be skipped.** "skip", "no" or nothing gets one line, then the question again:
 "I need your email: your encrypted backup goes there, and it's the only way back in if you lose this device. What is it?"
 A malformed address gets "That email doesn't look right. Try again."
 
-If the user only says "I'm new", the agent first asks "What should people call you?". After the email question the
-name is remembered for the session, so the follow-up only needs the email. A new name
-replaces it. Scanning the QR or saying "start over" drops it.
-
-**Why this order (page-driven creation).** The key is created only when the user submits a valid passphrase on the page. Until then
-there is no key, no profile on any relay and no unlocked tool. If they close the tab, nothing exists. The alternative (create
-the account in chat, then insist on the backup) leaves an unbacked account if they walk away. Writing unlocks only after the user ticks
-"I sent it, and I can see it in my inbox or sent folder". If they quit between the passphrase and that tick, the account exists
-but a marker file in the state dir makes every later session return to the backup page instead of the "Shall I post for you?" yes.
+**Why the page creates the account.** The key is made only when a valid passphrase is submitted. Close the tab before that
+and nothing exists: no key, no profile, no unlocked tool. Writing unlocks only after "I sent it". Quit between the two and
+a marker file (npub + email) sends every later session back to the page, not to the "Shall I post for you?" yes.
 
 **The page (local, token-locked, 127.0.0.1)**
 
 Step 1, before anything exists:
-> **Protect your account**
-> Your key stays on this computer. Choose a passphrase to lock your backup, then email the backup to yourself.
-> [Passphrase] [Same again] *(both `type=password`)*
-> At least 12 characters. A few random words work well.
-> **If you lose this passphrase, nobody, including us, can recover your account.**
-> ☐ I saved my passphrase somewhere safe  *(Continue stays disabled until ticked)*
+> **Pick a passphrase**
+> It locks the backup you email to yourself.
+> [Passphrase] [Same again] *(both `type=password`, no `name`, so never in a URL)*
+> 12+ characters. A few random words work well.
+> **Lose it and nobody can recover your account, not even us.**
+> [Email me my backup]
 
-Step 2, after the passphrase is accepted (the account is created and the key encrypted):
-> **✓ Your backup is ready**
-> Send it to yourself so you can always get back in.
-> [Open my email app] *(a `mailto:` to their address; subject "Your Nostr account"; body: npub, ncryptsec, "Remember to save your passphrase in a safe place! If you lose it, nobody can recover your account.")*
-> *(the ncryptsec in a box; "No email app? Copy this, or download it as a file." The file holds npub + ncryptsec only.)*
-> ☐ I sent it, and I can see it in my inbox or sent folder → [Finish]
+That one click creates the account, NIP-49-encrypts the key and opens the user's mail app with the email ready:
+to their address, subject "Your Nostr account backup", body = npub + ncryptsec + how to restore. Never the key, never the passphrase.
 
-Step 3: "✓ All done. Go back to your chat."
+Step 2:
+> **Press Send in your mail app**
+> It didn't open? *(link: the same `mailto:`)*
+> [I sent it, and my passphrase is saved]
+> ▸ No mail app? *(folded: the npub + ncryptsec to copy, or download as a file)*
 
-Passphrase rules (the connector checks them, not just the page): at least 12 characters, at most 256, at least 5 different characters,
-normalised with NFKC (as nstart does). The two fields must match and the checkbox must be ticked or the POST is refused.
+Step 3: "✓ Done. Go back to your chat."
+
+Passphrase rules (checked by the connector, not just the page): 12–256 characters, at least 5 different ones, NFKC-normalised
+(as nstart does). The page also checks the two fields match.
+
+**Locked down.** The page may run only its own two scripts and talk only to its own origin (Content-Security-Policy with script
+hashes, I22). Verified in real headless Chrome.
 
 **There is no plain-nsec download, copy or QR anywhere.** Only the NIP-49 `ncryptsec` leaves the connector, and only to the user's own browser page.
 
-**Hosted agent (`--no-local-page`): refused**
+**Hosted agent (`--no-local-page`): refused, and that's a proven limit**
 
 > **User:** I'm new, I'm Cleo
 > **Agent:** I can't set up a new account from here: the backup step needs a page on your own computer. Create an account in a signer app such as Amber or nsec.app, then scan the code.
 
-The mandatory backup needs a page the user's browser can reach on the connector's machine. A hosted agent has none, so we
-refuse rather than create an account that has no backup. Weakening the rule for hosted users would break the promise for exactly
-the people who can least recover. The opening message on a hosted agent also drops the "just tell me your name" line.
+The opening message on a hosted agent also drops the newcomer line. We checked whether a static page could fix this
+(key made and encrypted in the browser, only the npub returned). It can't, safely:
+
+1. **A hosted agent signs on the host.** So the key must end up either on the host, or in a signer the host can reach.
+2. **Key on the host:** the passphrase (or the ncryptsec) must cross between the user and the host. The only paths are the chat,
+   which the model reads, or a page on the host, which `--no-local-page` means doesn't exist. Encrypting the key to a
+   browser-made public key that travels through the chat looks safe, but the model chooses what it passes to the tool: an
+   injected model swaps in its own public key and decrypts the key. The user can't tell.
+3. **Key in the browser:** the host can only sign through it while the tab is open (a tab is not a signer). To keep posting
+   the user must import it into a signer app and scan the QR, which is exactly the path we already point them to.
+
+So every safe hosted design ends in "use a signer app". We keep the refusal and say so in one line.
 
 ## Every failure
 
@@ -97,8 +107,9 @@ the people who can least recover. The opening message on a hosted agent also dro
 | "I'm new" on a computer that already has an account | This computer already has a Nostr account: Bob (…). Use it, or make a new one? |
 | "skip" / no email | I need your email: your encrypted backup goes there, and it's the only way back in if you lose this device. What is it? |
 | Bad email | That email doesn't look right. Try again. |
-| Weak or mismatched passphrase (page) | Use at least 12 characters. A few random words work well. / Mix it up a little: that one repeats too much. / The two passphrases are different. / Please tick the box to say you saved your passphrase. |
-| Quit before confirming the email | New session: Still waiting for your backup. Open ‹local page›/backup *(chat "yes" can't skip it)* |
+| Weak or mismatched passphrase (page) | Use at least 12 characters. A few random words work well. / Mix it up a little: that one repeats too much. / The two passphrases are different. |
+| Only a name, or only an email | Email for your backup? / What should people call you? *(what they already said is kept)* |
+| Quit before confirming the email | New session: Still waiting for your backup: open ‹local page›/backup *(chat "yes" can't skip it; the mail still goes to their address)* |
 | Newcomer on a hosted agent | I can't set up a new account from here: … *(see above)* |
 | Name too long or empty | Please give me a name of up to 50 characters. |
 | No OS keychain, signer login | This computer has no keychain to keep the connection. Can I save it in your git settings instead? … *(keys made here don't need this: ngit falls back to its own file store)* |
@@ -107,18 +118,18 @@ the people who can least recover. The opening message on a hosted agent also dro
 
 ## Counts
 
-| | Expert | Newcomer, local | Newcomer, hosted |
-|---|---|---|---|
-| Questions we ask | 0 | **2** (name, email) | refused with 1 line |
-| User actions | scan + approve | 2 chat answers, then on the page: passphrase ×2, 1 tick, Continue, send mail, 1 tick, Finish (**5 page steps**) | none |
-| Leaves the chat | no | once, for one page | no |
-| Tool calls | 2 | 3 (name, email, poll) | 1 |
-| Words we show | 38 | 34 (about 57 with one skip re-ask) | 31 |
-| Time (real ngit, local relay, excluding human time) | 0.3 s | 0.5 s (scrypt log_n 16 included) | 0 s |
+Measured from the code by `bench/newcomer.ts`, held by a test (I25).
 
-The previous version sent newcomers to nstart.me: six screens in another tab, two decisions,
-and it couldn't return to hosted agents at all. The version before this had an optional email and unlocked writing straight away.
-Measurements are in `bench/onboard-walkthrough.txt`.
+| | Expert | Newcomer, local (loop 18 → 19) | Newcomer, hosted |
+|---|---|---|---|
+| Chat answers | 0 | 2 → **1** (name + email together) | refused with 1 line |
+| Page | — | 2 typed fields + 5 clicks → 2 typed fields + **2 clicks** | — |
+| Leaves the chat | no | once, for one page | no |
+| Tool calls | 2 | 4 → 3 | 1 |
+| Words the user reads (chat + page + email) | 35 → 32 | 203 → **131** (54+103+46 → 34+61+36) | unchanged |
+
+The honest floor for the page is 2 typed fields + 2 clicks: the passphrase twice is the rule; one click must start the
+mail (a page can't send email by itself); and one click must say it was sent, because a `mailto:` link reports nothing back.
 
 ## How the key is made and used (and why this way)
 
@@ -145,7 +156,7 @@ The connector runs **`ngit account create --name <name> --json`** on its own mac
 2. The connector reads the key with `ngit --signer <npub> account export-keys --secret`
    through a pipe.
 3. It encrypts the key with NIP-49 (`nip49.encrypt(sk, passphrase, 16, 0x02)`: version 0x02, scrypt log_n 16,
-   key-security byte 0x02, nstart's defaults), zeroes it, and returns `{ncryptsec, npub, email}`
+   key-security byte 0x02, nstart's defaults), zeroes it, and returns `{ncryptsec, npub, mailto}`
    to that browser page only.
 
 The model only ever sees the page's URL. The passphrase never goes through chat or tool output.
@@ -163,7 +174,7 @@ No third party sees the backup, and no mail server is trusted.
 We are stricter than nstart: the email and passphrase are mandatory, and the account isn't "done" until the user confirms
 the mail is in their inbox or sent folder. nstart lets people skip both.
 
-The address is kept in memory only to fill the link (and is lost on a restart; see limits).
+The address is kept in memory to fill the link, and in the state-dir marker until the backup is confirmed, so a restart doesn't lose it.
 
 ## Known limits
 
@@ -182,10 +193,11 @@ The address is kept in memory only to fill the link (and is lost on a restart; s
   export-keys` itself. The backup page adds nothing an agent with a shell doesn't already
   have.
 - **Hosted agents can't create accounts.** There is no page the user can reach (127.0.0.1 on the host), so we refuse and point to a signer app.
-- **The email isn't verified.** We can't see the user's mailbox. The "I sent it, and I can see it" tick is the user's word. A mistyped address would send the backup to a stranger, but it is encrypted with a passphrase only the user knows.
+- **The email isn't verified.** We can't see the user's mailbox. The "I sent it" click is the user's word. A mistyped address would send the backup to a stranger, but it is encrypted with a passphrase only the user knows.
 - **`mailto:` can fail.** No mail app, or a client that truncates long bodies. The page also offers copy and a download (npub + ncryptsec only).
 - **Passphrase strength is a simple rule** (12+ characters, 5+ distinct). It is not a guarantee against a weak phrase; scrypt log_n 16 slows guessing but doesn't stop it.
-- **Quit midway.** A key exists after the passphrase is submitted even if the email is never confirmed. Tools stay locked (this process and later ones, via a marker), but if the user abandons everything an account and its published profile remain. The email address is lost on restart, so the resumed page's mail link has no recipient. `--allow-signing` is the operator's explicit opt-in and bypasses the lock.
+- **Quit midway.** A key exists after the passphrase is submitted even if the email is never confirmed. Tools stay locked (this process and later ones, via a marker), but if the user abandons everything an account and its published profile remain. `--allow-signing` is the operator's explicit opt-in and bypasses the lock.
+- **Webmail as the mail handler.** If the browser hands `mailto:` to a webmail site, the tab may navigate there. Back returns to the page (the account already exists; submitting the passphrase again re-makes the backup).
 - **The lost first scan.** In the live test the approval of the first scan never reached
   ngit. The URI already lists three relays (bucket.coracle.social, nos.lol, relay.ditto.pub),
   so adding relays wasn't clearly the fix, and we couldn't reproduce it without the phone.

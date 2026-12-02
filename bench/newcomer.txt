@@ -1,0 +1,14 @@
+bench/newcomer.ts — newcomer path, measured from the code (fake ngit, offline)
+
+loop 18 (5abb444):
+{"chat_answers":2,"tool_calls":4,"words":{"chat":54,"page":103,"email":46,"total":203},"page":{"typed":2,"clicks":5}}
+  chat: "Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here."
+        "Email for your backup?"
+        "Almost there. Open <link>/backup and choose a passphrase."
+        "✓ You're on Nostr as Ada (npub1…). Your encrypted backup is in your email. Nothing is posted until you approve it."
+
+loop 19:
+{"chat_answers":1,"tool_calls":3,"words":{"chat":34,"page":61,"email":36,"total":131},"page":{"typed":2,"clicks":2}}
+  chat: "Open your Nostr signer app and scan this.\nNew to Nostr? Reply with your name and email."
+        "Last step: open <link>/backup"
+        "✓ You're on Nostr as Ada (npub1…). Nothing is posted until you approve it."
