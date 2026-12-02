@@ -33,8 +33,9 @@ describe('I1: read-only mode (the default) can never sign', () => {
     const fr = fakeRunner(net, { outcomes: [] });
     const s = await connect(cfg, fr.runner, net);
     const names = (await s.client.listTools()).tools.map((t) => t.name);
-    for (const t of SIGN_TOOLS) expect(names).not.toContain(t);
-    expect(s.signer).toBeUndefined();
+    for (const t of SIGN_TOOLS) expect(names).not.toContain(t); // gated until a pairing in this session
+    expect(names).toContain('ngit_connect');
+    for (const t of SIGN_TOOLS) expect(JSON.stringify(await s.client.callTool({ name: t, arguments: { token: 'x' } }).catch((e) => String(e)))).toMatch(/disabled|not found/i);
     await fc.assert(fc.asyncProperty(fc.constantFrom(...READ_TOOLS), fc.record({ id: fc.constantFrom(pr.id, ID, '--exec=x', 'nevent1zz'), status: fc.subarray(['open', 'draft', 'closed', 'applied']), label: fc.constantFrom('bug', '-rf', 'a b'), fresh: fc.boolean(), since: fc.nat() }), async ([tool, type], a) => {
       await s.call(tool, { repo: REPO, ...a, ...(type ? { type } : {}) });
     }), { numRuns: RUNS });

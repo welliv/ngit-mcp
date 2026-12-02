@@ -138,5 +138,5 @@ export async function connect(cfg: Config, runner: ReturnType<typeof fakeRunner>
     const r = await client.callTool({ name, arguments: args }) as { content: Array<{ text: string }>; isError?: boolean };
     return { raw: r.content[0]!.text, json: JSON.parse(r.content[0]!.text) as Record<string, any>, isError: !!r.isError };
   };
-  return { ...built, client, call, close: () => client.close() };
+  return { ...built, client, call, close: () => { built.connector?.close(); return client.close(); } };
 }

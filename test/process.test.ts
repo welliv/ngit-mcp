@@ -17,7 +17,7 @@ describe('regression: a failing ngit must never crash the server (unhandled reje
       expect(r.isError).toBe(true);
       await new Promise((res) => setTimeout(res, 20));
     }
-    expect((await c.listTools()).tools.length).toBe(5);
+    expect((await c.listTools()).tools.length).toBe(6);
     await c.close();
   }, 30_000);
 });

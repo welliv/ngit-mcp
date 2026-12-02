@@ -17,7 +17,8 @@ issues and comments are signed events on relays. `ngit-mcp` connects that world 
 | | |
 |---|---|
 | ⚡ **Fast** | Repeat reads take about **0.2 ms** instead of about 560 ms, and stay fresh via a live relay subscription. With `--warm`, the first read is instant too. |
-| 🔒 **Read-only unless you say so** | Signing tools do not even exist until you pass `--allow-signing`. Reads run in a private, keyless home that cannot reach a signer. |
+| 👋 **Connect in the chat** | Ask for a write and you get one message: a QR for your signer app, or a link that creates a Nostr account in about 2 minutes ([nstart](https://github.com/dtonon/nstart)) and brings you back connected. There are no questions, no terminal and no config. See [ONBOARDING.md](ONBOARDING.md). |
+| 🔒 **Can't post until you connect** | Signing tools stay off until you pair a signer in this session, which is a physical act on your own device. Reads need no setup and run in a private, keyless home that cannot reach a signer. |
 | 🧾 **Plan → approve → commit** | Every write is a plan with an exact preview and a token. The token is a hash of the exact command, so what you approved is exactly what runs. |
 | 🔁 **Never posts twice** | Before any retry it checks the relays for the event. If the relays can't be reached, it refuses instead of guessing. |
 | 🛡️ **Prompt-injection fencing** | Anything other people wrote comes back inside `<untrusted author=… role=…>`, so the assistant knows what is data and what is an instruction. |
@@ -46,13 +47,26 @@ npm install && npm run build
 }
 ```
 
-The server starts read-only. To let the assistant propose writes, add `"--allow-signing"`.
-First log in yourself with `ngit account login`, using a remote signer such as Amber or
-nsec.app. Optional flags:
+That's all the setup there is. Reading works at once. The first time you ask for a write, the
+assistant calls `ngit_connect` and shows you this:
+
+> Scan this with your Nostr signer app.
+> New to Nostr? Create your account here (about 2 minutes): ‹link›
+> ‹QR›
+
+Scan it (or follow the link), approve, and you get "✓ Connected as you". From then on every
+write is shown to you as a plan first, and your signer app asks before signing. The full
+script and every failure case are in [ONBOARDING.md](ONBOARDING.md).
+
+Optional flags:
 
 | Flag | Effect |
 |---|---|
-| `--allow-signing` | Registers `ngit_plan` and `ngit_commit`. `--read-only` always wins. |
+| `--allow-signing` | Enables `ngit_plan` and `ngit_commit` from the start for the ngit account that is already logged in, with no pairing needed. |
+| `--read-only` | No writing at all: removes `ngit_connect` and the signing tools. Always wins. |
+| `--secret-storage <auto\|file\|git-config>` | Passed to `ngit account login`. Without an OS keychain the assistant asks before falling back to `git-config`. |
+| `--no-local-page` | For servers that don't run on your computer: no `127.0.0.1` pairing page or nstart return address. The QR still works. |
+| `--signer-relay <url>`, `--nstart-url <url>` | Override the pairing relay or the nstart instance. |
 | `--warm <repo>` | Preloads a repo at startup, so the first call is instant. |
 | `--lockdown` | Hides text from people who are not maintainers or in `--allow-npub`. |
 | `--allow-npub <npub>` | Marks extra people as trusted. |
@@ -69,6 +83,7 @@ nsec.app. Optional flags:
 | `ngit_get` | One PR or issue with its comment thread (PRs include CI) |
 | `ngit_pr_diff` | Diffstat and unified diff of a PR, fetched straight from its git servers |
 | `ngit_activity` | New PRs, issues, comments, status changes and updates since a time (live) |
+| `ngit_connect` | Connects your identity: returns the QR (as an image and as text), a local pairing page and the nstart link, then waits with `wait_s`. Also accepts a pasted `bunker://` link. Refuses anything that looks like a private key. |
 | `ngit_plan` | *(signing)* Builds an exact plan and token for pr_open, pr_update, comment, issue_create, status, label or merge. Publishes nothing. |
 | `ngit_commit` | *(signing)* Runs a plan by token. Your signer app asks you to approve. Call it again with the same token to check progress; it never publishes twice. |
 
@@ -118,23 +133,32 @@ changes. Raw numbers are in `bench/` (`npm run bench`).
 ## Tests
 
 ```bash
-npm test               # 55 tests (25 property suites, a 5,040-run model check of the
+npm test               # 59 tests (25 property suites, a 5,040-run model check of the
                        # signing protocol, the real server process); fakes, no network (≈55 s)
-./test/e2e/run.sh      # 16 tests: real ngit + git-remote-nostr + real signatures with a
+./test/e2e/run.sh      # 25 tests: real ngit + git-remote-nostr + real signatures with a
                        # throwaway key, against a local relay AND a local GRASP server
                        # (relay + git smart-HTTP enforcing GRASP push rules), inside a
                        # network namespace with NO internet (needs unshare)
 ```
 
+The onboarding e2e pairs real ngit with a scripted NIP-46 signer (throwaway keys) in these
+modes: ok, asleep, never answers, rejects, no keychain, already logged in, and a
+promenade-style bunker handed back through the nstart return page, followed by a signed issue
+through that bunker. A second test builds the real nstart app locally and drives it in
+headless Chrome, from our link to its back page to "✓ You're connected".
+
 The e2e covers the whole PR lifecycle: open → diff → update (revision) → stale-plan refusal →
 comment → draft/ready → merge and publish. It also checks that a rogue push is rejected by the
 GRASP rules.
-`INVARIANTS.md` lists the 15 invariants, how each is proved or checked, and the 12 bugs that
+`INVARIANTS.md` lists the 18 invariants, how each is proved or checked, and the 15 bugs that
 the tests found. `LOOPS.md` is the build diary.
 
 ## Limitations
 
 - A cold read costs one ngit call (about 0.55–1.2 s). Use `--warm` for the repos you care about.
+- Onboarding was tested against local builds and fakes only: a fake signer, a local nstart and
+  a local relay. It has not been tried with nstart.me, a real promenade bunker or a phone. If
+  the server runs on another machine, nstart can't return to it (see ONBOARDING.md).
 - The signer is whichever ngit account is active in your environment. The connector never
   holds keys, and it has only been tested with throwaway keys. It has not been tested with a
   real phone signer.

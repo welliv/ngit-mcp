@@ -26,11 +26,13 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "nostr-tools": "^2.26.1",
+    "qrcode": "^1.5.4",
     "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.2",
     "fast-check": "^4.11.0",
     "tsx": "^4.23.15",

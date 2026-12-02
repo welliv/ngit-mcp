@@ -2,7 +2,12 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 
 export interface Config {
-  readOnly: boolean;          // default true: signing tools are not even registered
+  readOnly: boolean;          // default true: signing tools stay off until the user pairs a signer
+  neverSign: boolean;         // --read-only: signing can never be turned on, not even by pairing
+  secretStorage?: string;     // passed to `ngit account login --secret-storage`
+  signerRelays: string[];     // nostrconnect relays (default: ngit's)
+  nstartUrl: string;          // new-user wizard
+  localPage: boolean;         // serve the pairing page + nstart callback on 127.0.0.1
   lockdown: boolean;          // hide text from authors who are not maintainers / allow-listed
   allowNpubs: string[];
   repoAllowlist: string[] | null;
@@ -28,6 +33,11 @@ export function parseConfig(argv: string[], env: NodeJS.ProcessEnv = process.env
   const repoAllow = [...list('repo-allowlist'), ...(env.NGIT_MCP_REPO_ALLOWLIST?.split(',').filter(Boolean) ?? [])];
   return {
     readOnly: !allowSigning || flag('read-only'),
+    neverSign: flag('read-only') || env.NGIT_MCP_READ_ONLY === '1',
+    ...((vals('secret-storage').at(-1) ?? env.NGIT_MCP_SECRET_STORAGE) ? { secretStorage: vals('secret-storage').at(-1) ?? env.NGIT_MCP_SECRET_STORAGE } : {}),
+    signerRelays: list('signer-relay'),
+    nstartUrl: vals('nstart-url').at(-1) ?? env.NGIT_MCP_NSTART_URL ?? 'https://nstart.me',
+    localPage: !flag('no-local-page') && env.NGIT_MCP_REMOTE !== '1',
     lockdown: flag('lockdown') || env.NGIT_MCP_LOCKDOWN === '1',
     allowNpubs: list('allow-npub'),
     repoAllowlist: repoAllow.length ? repoAllow : null,

@@ -1,0 +1,16 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { startRelay } from '../relay.js';
+const relay = await startRelay();
+const home = mkdtempSync(join(tmpdir(), 'nc-'));
+writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = e\n\temail = e@invalid\n[nostr]\n\tsigner-socket = false\n');
+const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local/share'), XDG_CACHE_HOME: join(home, '.cache'), NGIT_SECRET_STORAGE: 'file' };
+for (const k of ['NGIT_RELAY_DEFAULT_SET', 'NGIT_RELAY_ANNOUNCEMENT_INDEXER_SET', 'NGIT_RELAY_BLASTER_SET', 'NGIT_RELAY_SIGNER_FALLBACK_SET']) (env as any)[k] = relay.url;
+const t0 = Date.now();
+const p = spawn('ngit', ['account', 'login', '--nostrconnect', '--json', '--offline', '--signer-relay', relay.url], { cwd: home, env });
+p.stdout.on('data', (d) => console.log(`[${Date.now() - t0}ms] OUT`, String(d).replace(/secret=[^&\s"]+/g, 'secret=[R]')));
+p.stderr.on('data', (d) => console.log(`[${Date.now() - t0}ms] ERR`, String(d).replace(/secret=[^&\s"]+/g, 'secret=[R]')));
+p.on('close', (c) => { console.log(`[${Date.now() - t0}ms] exit`, c, 'relay saw', relay.received.length); process.exit(0); });
+setTimeout(() => { console.log('killing after 200s'); p.kill(); }, 200_000);

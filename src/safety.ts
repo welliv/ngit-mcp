@@ -52,7 +52,9 @@ export function npubOf(hexOrNpub: string): string {
 // Anything that could authenticate as the user. Applied to EVERY byte we emit.
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?:nsec|nbunksec|ncryptsec)1[02-9ac-hj-np-z]{6,}/gi, '[REDACTED]'],
-  [/(?:bunker|nostrconnect):(?:\/\/|\\\/\\\/)[^\s"'<>`]+/gi, '[REDACTED]'],
+  // a URI may sit inside JSON with escaped quotes (nostrconnect metadata={\"name\":…}): consume `\x` pairs too
+  [/(?:bunker|nostrconnect):(?:\/\/|\\\/\\\/)(?:[^\s"'<>`\\]|\\.)+/gi, '[REDACTED]'],
+  [/([?&]secret=)[^&\s"'<>`\\]+/gi, '$1[REDACTED]'],
   [/(secret|nsec|privkey|private_?key|client_?key)(["']?\s*[:=]\s*["']?)[0-9a-f]{32,}/gi, '$1$2[REDACTED]'],
 ];
 export function redact(s: string): string {

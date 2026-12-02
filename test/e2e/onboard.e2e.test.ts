@@ -1,0 +1,179 @@
+// Onboarding with REAL ngit against a scripted NIP-46 signer (throwaway keys) on a local
+// relay, inside `unshare -rn`. Covers both paths (QR scan, bunker link as nstart returns it)
+// and every failure in ONBOARDING.md. Never touches the user's ngit login or signer.
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
+import { request } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { startRelay } from './relay.js';
+import { fakeSigner } from './fake-signer.js';
+import { parseConfig } from '../../src/config.js';
+import { buildServer } from '../../src/server.js';
+
+const d = process.env.NGIT_MCP_E2E === '1' ? describe : describe.skip;
+type Res = { json: any; raw: string; isError: boolean; image?: string };
+
+d('e2e onboarding (isolated network, fake signer)', () => {
+  let relay: Awaited<ReturnType<typeof startRelay>>;
+  const open: Array<() => unknown> = [];
+  beforeAll(async () => {
+    relay = await startRelay();
+    for (const k of ['NGIT_RELAY_DEFAULT_SET', 'NGIT_RELAY_ANNOUNCEMENT_INDEXER_SET', 'NGIT_RELAY_BLASTER_SET', 'NGIT_RELAY_SIGNER_FALLBACK_SET']) process.env[k] = relay.url;
+    process.env.DBUS_SESSION_BUS_ADDRESS = ''; // no OS keychain, like a headless box
+  });
+  afterAll(() => { open.forEach((f) => f()); relay?.close?.(); });
+
+  async function mcp(flags: string[] = ['--secret-storage', 'git-config']) {
+    const home = mkdtempSync(join(tmpdir(), 'ngit-mcp-onb-'));
+    writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = e2e\n\temail = e2e@invalid\n[nostr]\n\tsigner-socket = false\n');
+    const cfg = { ...parseConfig(['--state-dir', join(home, 'state'), '--signer-relay', relay.url, '--nstart-url', 'http://127.0.0.1:9/nstart', ...flags], { NGIT_MCP_SIGN_HOME: home }), waitMs: 50_000, signDeadlineMs: 45_000 };
+    const built = buildServer(cfg);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'e2e', version: '0' });
+    await Promise.all([built.server.connect(a), client.connect(b)]);
+    open.push(() => { built.connector?.close(); void client.close(); });
+    const call = async (name: string, args: Record<string, unknown> = {}): Promise<Res> => {
+      const r = await client.callTool({ name, arguments: args }) as { content: Array<{ type: string; text?: string; data?: string }>; isError?: boolean };
+      const t = r.content.find((c) => c.type === 'text')!.text!;
+      return { raw: t, json: JSON.parse(t), isError: !!r.isError, image: r.content.find((c) => c.type === 'image')?.data };
+    };
+    const tools = async () => (await client.listTools()).tools.map((t) => t.name);
+    return { call, tools, home, built };
+  }
+  const until = async (call: (n: string, a?: Record<string, unknown>) => Promise<Res>, pred: (r: Res) => boolean, n = 4) => {
+    let r!: Res; for (let i = 0; i < n; i++) { r = await call('ngit_connect', { wait_s: 50 }); if (pred(r)) return r; } return r;
+  };
+
+  it('expert, QR path: one call shows the code (PNG + text), scan, connected, signing unlocks', async () => {
+    const m = await mcp(); const sig = fakeSigner(); open.push(() => sig.close());
+    expect(await m.tools()).not.toContain('ngit_plan');
+    const t0 = Date.now();
+    const r = await m.call('ngit_connect');
+    expect(r.json.state, r.raw).toBe('waiting');
+    expect(r.json.pairing_code).toMatch(/^nostrconnect:\/\/[0-9a-f]{64}\?/); // exempt from redaction: it IS the deliverable
+    expect(r.image && Buffer.from(r.image, 'base64').subarray(1, 4).toString()).toBe('PNG');
+    expect(r.json.qr_text).toContain('█');
+    expect(r.json.say).toMatch(/^Scan this with your Nostr signer app\.\nNew to Nostr\? Create your account here/);
+    const nstart = new URL(r.json.nstart);
+    expect(Object.fromEntries(nstart.searchParams)).toMatchObject({ an: 'ngit', at: 'web', afb: 'yes', aan: 'yes', aac: 'yes', asf: 'yes' });
+    expect(nstart.searchParams.get('ac')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/back$/);
+    await sig.scan(r.json.pairing_code);
+    const c = await m.call('ngit_connect', { wait_s: 50 });
+    expect(c.json).toMatchObject({ state: 'connected', npub: nip19.npubEncode(sig.userPk) });
+    expect(c.json.say).toMatch(/^✓ Connected as /);
+    console.log(`[onboard] expert QR path: ${Date.now() - t0} ms, 2 tool calls`);
+    expect(await m.tools()).toEqual(expect.arrayContaining(['ngit_plan', 'ngit_commit']));
+    expect(sig.log).toEqual(expect.arrayContaining(['get_public_key']));
+  }, 60_000);
+
+  it('signer asleep: first scan is lost; re-scanning the same code once awake connects', async () => {
+    const m = await mcp(); const sig = fakeSigner({ mode: 'asleep', asleepMs: 60_000 }); open.push(() => sig.close());
+    const r = await m.call('ngit_connect');
+    await sig.scan(r.json.pairing_code);
+    const w = await m.call('ngit_connect', { wait_s: 2 });
+    expect(w.json.state).toBe('waiting');
+    expect(w.json.say).toMatch(/^Still waiting\. Scan the code with your signer app, or open http:\/\/127\.0\.0\.1/);
+    expect(w.image).toBeUndefined(); // don't re-send a 3 KB image every poll
+    sig.wake(); await sig.scan(r.json.pairing_code);
+    expect((await until(m.call, (x) => x.json.state === 'connected')).json.state).toBe('connected');
+  }, 60_000);
+
+  it('signer never answers: after ngit gives up the same call returns a FRESH code, which then works', async () => {
+    const m = await mcp(); const dead = fakeSigner({ mode: 'never' }); open.push(() => dead.close());
+    const r = await m.call('ngit_connect');
+    await dead.scan(r.json.pairing_code);
+    const fresh = await until(m.call, (x) => x.json.pairing_code && x.json.pairing_code !== r.json.pairing_code);
+    expect(fresh.json.state).toBe('waiting');
+    expect(fresh.image).toBeDefined(); // a new code must be shown again
+    expect(fresh.json.say).toBe('Here\'s a fresh code (the last one expired). Open your signer app first, then scan it.');
+    const sig = fakeSigner(); open.push(() => sig.close());
+    await sig.scan(fresh.json.pairing_code);
+    expect((await until(m.call, (x) => x.json.state === 'connected')).json.state).toBe('connected');
+  }, 240_000);
+
+  it('signer rejects: a clear failure, then "try again" gives a new code', async () => {
+    const m = await mcp(); const sig = fakeSigner({ mode: 'reject' }); open.push(() => sig.close());
+    const r = await m.call('ngit_connect');
+    await sig.scan(r.json.pairing_code);
+    const x = await until(m.call, (y) => y.json.state !== 'waiting', 3);
+    // ngit treats a scan with a bad/no secret as no answer, so this ends as a fresh code or a failure
+    expect(['waiting', 'failed']).toContain(x.json.state);
+    const again = await m.call('ngit_connect', { restart: true });
+    expect(again.json.state).toBe('waiting');
+  }, 240_000);
+
+  it('no keychain: asks consent, then pairs with git-config storage', async () => {
+    const m = await mcp([]); const sig = fakeSigner(); open.push(() => sig.close());
+    const r = await m.call('ngit_connect');
+    await sig.scan(r.json.pairing_code);
+    const f = await m.call('ngit_connect', { wait_s: 50 });
+    expect(f.json).toMatchObject({ state: 'failed', code: 'no_keychain' });
+    expect(f.json.say).toMatch(/^This computer has no keychain/);
+    const r2 = await m.call('ngit_connect', { use_git_config: true, restart: true });
+    expect(r2.json.state).toBe('waiting');
+    await sig.scan(r2.json.pairing_code);
+    expect((await until(m.call, (x) => x.json.state === 'connected')).json.state).toBe('connected');
+  }, 120_000);
+
+  it('newcomer path: nstart hands a promenade-style bunker back to our local page; signing works through it', async () => {
+    const m = await mcp(); const user = generateSecretKey(); const sig = fakeSigner({ mode: 'promenade', userSk: user }); open.push(() => sig.close());
+    const r = await m.call('ngit_connect');
+    const back = new URL(r.json.nstart).searchParams.get('ac')!;
+    const base = back.replace(/back$/, '');
+    // what nstart's /back page does: redirect to `${ac}#nostr-login=<bunker>`; our page POSTs the fragment
+    expect(await (await fetch(back)).text()).toContain('history.replaceState');
+    expect((await fetch(back.replace(/[0-9a-f]{32}/, '0'.repeat(32)))).status).toBe(404); // token required
+    const u = new URL(`${base}status`); // DNS rebinding: a foreign Host header is refused (fetch can't set Host)
+    expect(await new Promise((ok) => request({ host: '127.0.0.1', port: u.port, path: u.pathname, headers: { host: 'evil.example' } }, (x) => ok(x.statusCode)).end())).toBe(421);
+    const page = await (await fetch(base)).text();
+    expect(page).toContain('<svg'); expect(page).toContain('New to Nostr?');
+    const t0 = Date.now(); const polling = m.call('ngit_connect', { wait_s: 50 }); // the agent is waiting while the user is in nstart
+    const res = await (await fetch(`${base}login`, { method: 'POST', body: await sig.bunker(relay.url) })).json();
+    expect(res).toMatchObject({ state: 'connected', npub: nip19.npubEncode(getPublicKey(user)) });
+    const c = await polling;
+    expect(c.json.state).toBe('connected');
+    expect(Date.now() - t0).toBeLessThan(10_000); // wakes on the bunker, not after 50 s (bug #14)
+    expect(m.built.connector!['proc']).toBeUndefined(); // the pending QR pairing is gone, so its timeout can't undo this login
+    expect(c.raw).not.toMatch(/bunker:\/\/|secret=/);
+    // a real signed action through the bunker: announce a repo on the local relay, then create an issue
+    const pk = getPublicKey(user);
+    const ws = new WebSocket(relay.url); await new Promise((x) => ws.on('open', x));
+    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 30617, tags: [['d', 'demo'], ['name', 'demo'], ['relays', relay.url], ['maintainers', pk]], content: '', created_at: Math.floor(Date.now() / 1000) - 60 }, user)]));
+    await new Promise((x) => ws.on('message', x)); ws.close();
+    const R = `nostr://${nip19.npubEncode(pk)}/${encodeURIComponent(relay.url)}/demo`;
+    const p = await m.call('ngit_plan', { request: { action: 'issue_create', repo: R, subject: 'hello from onboarding', body: 'it works' } });
+    expect(p.isError, p.raw).toBe(false);
+    const done = await m.call('ngit_commit', { token: p.json.token, wait_ms: 50_000 });
+    expect(done.json.state, done.raw).toBe('done');
+    expect(sig.log).toContain('sign_event');
+    expect(relay.received.some((e) => e.kind === 1621 && e.pubkey === pk)).toBe(true);
+  }, 120_000);
+
+  it('nstart without a signer (null) and pasted secrets are handled without ever touching a key', async () => {
+    const m = await mcp(); const r = await m.call('ngit_connect');
+    const base = new URL(r.json.nstart).searchParams.get('ac')!.replace(/back$/, '');
+    expect((await (await fetch(`${base}login`, { method: 'POST', body: 'null' })).json()).code).toBe('nstart_no_signer');
+    const f = await m.call('ngit_connect', { bunker: nip19.nsecEncode(generateSecretKey()) });
+    expect(f.isError).toBe(true); expect(f.json.say).toMatch(/Never share it/); expect(f.raw).not.toMatch(/nsec1/);
+  }, 60_000);
+
+  it('already logged in: with --allow-signing it just says so; by default one scan unlocks writing', async () => {
+    const m = await mcp(); const sig = fakeSigner(); open.push(() => sig.close());
+    const r = await m.call('ngit_connect'); await sig.scan(r.json.pairing_code);
+    await until(m.call, (x) => x.json.state === 'connected');
+    const env = { NGIT_MCP_SIGN_HOME: m.home };
+    for (const [flags, want] of [[['--allow-signing'], 'connected'], [[], 'waiting']] as const) {
+      const cfg = { ...parseConfig(['--state-dir', join(m.home, 'state2'), '--signer-relay', relay.url, '--secret-storage', 'git-config', ...flags], env), waitMs: 5000 };
+      const b = buildServer(cfg); const [x, y] = InMemoryTransport.createLinkedPair(); const cl = new Client({ name: 'e', version: '0' });
+      await Promise.all([b.server.connect(x), cl.connect(y)]); open.push(() => { b.connector?.close(); void cl.close(); });
+      const t = JSON.parse(((await cl.callTool({ name: 'ngit_connect', arguments: {} })) as any).content[0].text);
+      expect(t.state).toBe(want);
+      expect(t.say).toMatch(want === 'connected' ? /^You're already connected as / : /^You're signed in as .+\. To let me post for you, scan this once with your signer app\.$/);
+    }
+  }, 90_000);
+});

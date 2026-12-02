@@ -1,0 +1,28 @@
+
+=== expert, QR
+  [101 ms] agent → user: "Scan this with your Nostr signer app.\nNew to Nostr? Create your account here (about 2 minutes): <link>" + QR image
+  user: scans the QR, taps approve
+  [319 ms] agent → user: "✓ Connected as npub1fr0ws…6u4z. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 2 tool calls, 34 words shown, 319 ms
+
+=== expert, signer asleep
+  [54 ms] agent → user: "Scan this with your Nostr signer app.\nNew to Nostr? Create your account here (about 2 minutes): <link>" + QR image
+  user: scans, but the signer app is asleep (request lost)
+  user: opens the app, scans again
+  [3301 ms] agent → user: "✓ Connected as npub1ek4ez…kjku. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 3 tool calls, 34 words shown, 3301 ms
+
+=== expert, pastes a bunker link
+  user: "here is my bunker link"
+  [95 ms] agent → user: "✓ Connected as npub143aeq…6upv. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 1 tool calls, 16 words shown, 95 ms
+
+=== newcomer (nstart)
+  [52 ms] agent → user: "Scan this with your Nostr signer app.\nNew to Nostr? Create your account here (about 2 minutes): <link>" + QR image
+  user: clicks the link → nstart: welcome, name, save backup, (email: skip), signer made automatically → "Go back to ngit"
+  [253 ms] agent → user: "✓ Connected as npub1qj0ph…q3u0. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 2 tool calls, 34 words shown, 253 ms
+
+=== someone pastes an nsec
+  [0 ms] agent → user: "That looks like a private key. Never share it, not even with me. Use a signer app instead."
+  → 1 tool calls, 18 words shown, 0 ms

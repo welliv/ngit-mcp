@@ -210,3 +210,91 @@ Bugs found in review, each with a test that fails on the old code:
   `bench/v5*.txt`.
 - One more review pass over plan/commit, reads, NIP-05 and the process lifecycle found nothing
   else material. Stopping here.
+
+## Loop 11 — onboarding, first prototype (question first → no question)
+Goal: onboarding that is "simple stupid" for everyone, including people new to Nostr, inside
+the chat. Research is in ONBOARDING.md: the nstart source, its URL params and return
+contract, and MCP host support for elicitation, images and MCP Apps.
+- **Started from the UX.**
+  - The owner's sketch was: ask "are you new to Nostr?", then show a QR or run nstart.
+  - Questioned the assumption: the question is a round trip plus a decision, and experts
+    have to read past it.
+  - Replaced it with one message carrying both answers: the QR for people with a signer and
+    "New to Nostr? Create your account here" for people without one. The owner's question
+    survives as the link label.
+- **Said no to:**
+  - Elicitation. It is unreliable across hosts: some don't support it, Claude Desktop
+    auto-declines, Cursor has form only.
+  - A separate `ngit_onboard` prompt.
+  - Asking for relays or app names.
+  - Returning an nsec from nstart, ever.
+- **Built** `ngit_connect`, one tool:
+  - QR as a PNG plus a text QR.
+  - A 127.0.0.1 pairing page that doubles as nstart's return address.
+  - Bunker paste.
+  - Signing tools registered but disabled until a pairing completes (I1 rewritten). The
+    owner no longer has to edit a config file.
+- **Tested for real** in the netns with real ngit and a scripted NIP-46 signer:
+  - signer modes: ok, asleep, never, reject, promenade
+  - no keychain
+  - already logged in
+  - real nstart built locally and driven by headless Chrome
+- Bugs, each now covered by a test:
+  - The connector crashed with ENOENT when the state dir didn't exist yet.
+  - The text QR crashed ("Invalid array length") with an odd margin.
+  - **#13 security:** a `nostrconnect://` URI inside JSON was only redacted up to its first
+    escaped quote, so `relay=…&secret=…` leaked. Short `secret=` values weren't covered
+    either. Fixed in the redaction patterns, with a property test (I17).
+  - The fake signer refused reconnects. Real bunkers accept a known client, so the fake now
+    does too; that is how it found the next test gap (signing through the bunker).
+  - `run.sh` always ran every e2e file, whatever `E2E_FILTER` said.
+- ngit finding: remote-signer logins ignore `--secret-storage file` and `NGIT_SECRET_STORAGE`.
+  Without a keychain only `git-config` works, so the connector asks for consent first.
+
+## Loop 12 — walkthroughs as a newcomer and as an expert, then cuts
+Script: `test/e2e/explore/walkthrough.ts`. Output: `bench/onboard-walkthrough.txt`.
+- **Expert:** 2 tool calls, 2 user actions (scan, approve), 0 decisions, 34 words, 0.3 s
+  with the fake signer.
+- **Bunker paste:** 1 call, 16 words.
+- **Newcomer:** 2 calls, 34 words from us, plus nstart's 6 screens with 2 decisions (name,
+  backup).
+- **Before:** 9 steps and 4 decisions in a terminal and a config file. Newcomers had no path.
+- Cuts and fixes:
+  - Dropped the signer-app name list from the first message, since experts know their app.
+  - The success line went from 24 words to 16, and now names the account and the way out:
+    'Not you? Say "switch account"'. That covers the wrong-account case.
+  - "Connected as npub15s8edhs987m…." (double dot, unreadable) became
+    "npub1kzd63…2t2w".
+  - Polls no longer resend the 3 KB image.
+  - Already logged in: "You're signed in as X. To let me post for you, scan this once". No
+    nstart link, because they already have an account.
+  - Added server `instructions`, so the agent knows to call `ngit_connect` before any write.
+- **#15:** after a code expired, the next poll showed the fresh code as "Still waiting"
+  without an image, so the user would have scanned a dead code. A new code is now always
+  shown with its image, plus "Here's a fresh code (the last one expired). Open your signer
+  app first, then scan it."
+- **#14:** while a newcomer is in nstart, the agent is polling the QR pairing.
+  - The bunker that arrived from nstart didn't wake that poll, which waited the full 50 s.
+  - Worse, when the abandoned QR pairing timed out 120 s later it set the state to
+    "failed", which would have overwritten the fresh login.
+  - Now a bunker login kills the pending pairing, and the wait wakes on any outcome. The
+    e2e checks that it wakes in under 10 s and that the pairing process is gone.
+
+## Loop 13 — restart from the newcomer's chair
+- Re-walked the newcomer path assuming it takes 5 minutes, or that they walk away.
+  - The auto-renewing QR posted a new QR every 2 minutes forever.
+  - Polling now pauses after 3 unanswered codes with 'No rush. Say "connect" when you're
+    ready. The account link keeps working.'
+  - nstart's return address stays valid for the session, so finishing later still connects.
+  - Coming back gives the full first message again, including the newcomer link.
+  - Tested with a fake ngit binary (a 1-second test instead of 6 minutes).
+- Re-checked nstart's `finish` page. Without a return address it shows the bunker only as a
+  QR, and only on wide screens. So remote hosts (no 127.0.0.1) can't receive the bunker, and
+  `--no-local-page` tells newcomers to scan with a signer app afterwards. This is documented
+  as a limit. An MCP Apps view that embeds nstart's modal is the right future fix; it is
+  untestable without a real host, so it was not built.
+- **Full runs:**
+  - unit: 59/59, exit 0
+  - e2e: 25/25, exit 0, including the 120 s real-ngit expiry test and the real nstart in
+    headless Chrome
+  - No secrets in any output: every `pairing_code` is exempted by exact match only (I17).
