@@ -149,6 +149,6 @@ export class RepoIndex {
   }
   cloneUrls(): string[] {
     const own = this.store.byAddr.get(`${KIND.REPO}:${this.ref.pubkey}:${this.ref.identifier}`);
-    return (own?.tags.find((t) => t[0] === 'clone') ?? []).slice(1).filter((u) => /^https:\/\//.test(u));
+    return (own?.tags.find((t) => t[0] === 'clone') ?? []).slice(1);
   }
 }

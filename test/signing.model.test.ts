@@ -150,3 +150,25 @@ describe('regressions: the real ngit send incidents', () => {
     void r;
   });
 });
+
+describe('regressions found by the local GRASP e2e', () => {
+  it('I12: any sequence of status changes planned within one second all run (A→B→A is not "already done")', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('close', 'reopen') as fc.Arbitrary<'close' | 'reopen'>, { minLength: 1, maxLength: 5 }), async (seq) => {
+      const outs: SignOutcome[] = seq.map(() => 'ok');
+      const w = world(outs);
+      const tokens = new Set<string>();
+      for (const to of seq) {
+        const { token } = await w.signer.plan({ action: 'status', repo: REPO, on: 'issue', id: w.root.id, to });
+        tokens.add(token);
+        expect((await w.signer.commit(token)).state).toBe('done');
+      }
+      expect(tokens.size).toBe(seq.length);
+      expect(w.signer.executions.length).toBe(seq.length);
+    }), { numRuns: 60 });
+  });
+  it('two identical requests are two plans with two tokens', async () => {
+    const w = world([]);
+    const req: ActionInput = { action: 'comment', repo: REPO, on: 'issue', id: w.root.id, body: 'same' };
+    expect((await w.signer.plan(req)).token).not.toBe((await w.signer.plan(req)).token);
+  });
+});

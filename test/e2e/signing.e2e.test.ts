@@ -13,6 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startRelay } from './relay.js';
 import { parseConfig } from '../../src/config.js';
 import { buildServer } from '../../src/server.js';
+import { run } from '../../src/run.js';
 
 const E2E = process.env.NGIT_MCP_E2E === '1';
 const d = E2E ? describe : describe.skip;
@@ -45,7 +46,15 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
     R = `nostr://${nip19.npubEncode(pk)}/${encodeURIComponent(relay.url)}/demo`;
     npub = nip19.npubEncode(pk);
     const cfg = { ...parseConfig(['--allow-signing', '--state-dir', join(home, 'state')], { NGIT_MCP_SIGN_HOME: home }), waitMs: 50_000, signDeadlineMs: 45_000 };
-    const built = buildServer(cfg);
+    // Fault injection on the REAL runner: the first run of the dedupe comment really publishes,
+    // then reports a timeout (a signer reply lost after publishing).
+    let injected = false;
+    const runner: typeof run = async (bin, args, o) => {
+      const r = await run(bin, args, o);
+      if (!injected && args.includes('--body=looks good (dedupe test)')) { injected = true; return { ...r, code: null, timedOut: true }; }
+      return r;
+    };
+    const built = buildServer(cfg, { runner });
     const [a, b] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: 'e2e', version: '0' });
     await Promise.all([built.server.connect(a), client.connect(b)]);
@@ -86,9 +95,8 @@ d('e2e (isolated network): real ngit signing through the MCP server', () => {
 
   it('retry after "published but reported failure" reconciles against the relay: exactly one comment', async () => {
     const p = await call('ngit_plan', { request: { action: 'comment', repo: R, on: 'issue', id: issueId, body: 'looks good (dedupe test)' } });
-    // Simulate attempt #1 publishing and then the tool crashing: run the exact planned argv by hand.
-    const argv: string[] = p.json.commands[0].slice(1);
-    expect((await sh('ngit', argv, { cwd: scratch, env })).code).toBe(0);
+    const c1 = await call('ngit_commit', { token: p.json.token });
+    expect(c1.json.state, c1.raw).toBe('failed'); expect(c1.json.error.retryable).toBe(true);
     expect(relay.received.filter((e) => e.kind === 1111 && e.content === 'looks good (dedupe test)').length).toBe(1);
     const c = await call('ngit_commit', { token: p.json.token });
     expect(c.json.state, c.raw).toBe('already_published');

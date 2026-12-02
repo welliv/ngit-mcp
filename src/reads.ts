@@ -18,6 +18,10 @@ export const READ_COMMANDS = ['repo', 'pr list', 'pr view', 'issue list', 'issue
 export type ReadCommand = typeof READ_COMMANDS[number];
 export const STATUSES = ['open', 'draft', 'closed', 'applied'] as const;
 
+/** PR clone URLs are attacker-chosen: https only, plus plain-http loopback when the operator
+ * runs a local GRASP server and opts in with --allow-local-git (never by default). */
+export const fetchable = (u: string, local = false) => /^https:\/\//.test(u) || (local && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(u));
+
 export class Reader {
   readonly cache: SWRCache<Outcome>;
   private indexes = new Map<string, Promise<RepoIndex>>();
@@ -102,7 +106,7 @@ export class Reader {
     if (!tip) throw new ToolError('not_found', 'PR (kind 1618) not found on repository relays, or it is a legacy patch');
     const cwd = this.scratch(r), env = readEnv(this.cfg.stateDir);
     const git = (args: string[], t = this.cfg.readTimeoutMs) => this.runner(this.cfg.gitBin, args, { cwd, env, timeoutMs: t });
-    const servers = [...new Set([...tip.clone, ...idx.cloneUrls()])].filter((u) => /^https:\/\//.test(u));
+    const servers = [...new Set([...tip.clone, ...idx.cloneUrls()])].filter((u) => fetchable(u, this.cfg.allowLocalGit));
     const base = tip.mergeBase ?? idx.defaultBranchTip()?.tip;
     // Commits are content-addressed: (tip, base) fully determines the diff, so it is cached forever.
     const key = `${tip.tip}:${base ?? ''}`, hit = this.diffs.get(key);

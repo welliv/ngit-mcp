@@ -13,6 +13,7 @@ export interface Config {
   signDeadlineMs: number;     // hard per-attempt deadline for a signing command
   waitMs: number;             // how long ngit_commit blocks before returning a pending job
   live: boolean;              // keep live relay subscriptions for cache invalidation
+  allowLocalGit: boolean;     // let pr_diff fetch from http://127.0.0.1 (local GRASP)
   warm: string[];             // repos to pre-load at start-up
   signHome?: string;          // tests only: run signing commands with this HOME
   planTtlMs: number;
@@ -39,6 +40,7 @@ export function parseConfig(argv: string[], env: NodeJS.ProcessEnv = process.env
     waitMs: num('wait-ms', 40_000),
     live: !flag('no-live') && env.NGIT_MCP_LIVE !== '0',
     warm: list('warm'),
+    allowLocalGit: flag('allow-local-git') || env.NGIT_MCP_ALLOW_LOCAL_GIT === '1',
     ...(env.NGIT_MCP_SIGN_HOME ? { signHome: env.NGIT_MCP_SIGN_HOME } : {}),
     planTtlMs: num('plan-ttl-ms', 15 * 60_000),
   };

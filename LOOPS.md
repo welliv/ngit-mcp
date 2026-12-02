@@ -97,3 +97,48 @@ Learned: whoami JSON is `accounts[{active,npub,signers[...]}]` + `socket{}`; `is
   test that found a real bug. Squeezing lines further would mean code golf, not deletion.
 - Proof that nothing broke: all 40 unit tests (21 fast-check suites, the 4,032-run model
   check) and all 8 real e2e tests pass after every cut.
+
+## Loop 7 — the whole PR lifecycle, for real, on a local GRASP server
+`test/e2e/grasp.ts` is a minimal GRASP-01 service.
+- At `/` it is the test relay. At `/<npub>/<id>.git` it serves git smart-HTTP through
+  `git-http-backend`.
+- Bare repos are created when a repo announcement is accepted, with tip/reachable-SHA wants
+  and filters on.
+- A pre-receive hook enforces the GRASP push rules:
+  - `refs/nostr/<event-id>` is accepted unless a 1618/1619 with that id lists a different tip.
+  - Branches and tags are accepted only when they match the maintainer's latest 30618.
+- HEAD follows the state announcement.
+
+`test/e2e/grasp.e2e.test.ts` runs 8 tests through the connector, with real ngit 3.2.0, real
+git-remote-nostr and a throwaway key, inside `unshare -rn`:
+- **pr_open:** a 1618 is published, `refs/nostr/<id>` sits on the server at the PR tip, and
+  the list shows the PR.
+- **pr_diff:** the diff is fetched from the GRASP server.
+- **pr_update:** a 1619 is published, its ref is on the server, and the diff follows the new tip.
+- **Stale plan:** if HEAD moves after planning, the commit is refused with `plan_stale`.
+- **Comment, then draft → ready.**
+- **merge:** a real no-ff merge commit, `git push origin main` through git-remote-nostr, the
+  server's main equals local main equals the new 30618, and the PR reads `applied`.
+- **GRASP rule:** a rogue branch push that doesn't match the state is rejected.
+- **Secrets:** no secret appears in any output.
+
+Bugs found:
+8. **Identical plans got identical tokens.** A plan had no nonce. Two plans for the same
+   request in the same second therefore had the same token, and the second came back as
+   "already executed; not run again". Draft → ready → draft within one second silently
+   dropped the last change. In the e2e it showed up as the stale-plan test getting "done"
+   instead of `plan_stale`.
+   Worse, first-attempt reconcile matched any event of that kind and root newer than
+   `created_at − 5 s`, so A→B→A looked "already published" even across seconds.
+   Fixed:
+   - Plans carry a random nonce.
+   - Reconcile runs only on retries.
+   - Reconcile only considers events newer than this plan's first attempt.
+   New property I12 (counterexample on the old code: `[["close","close"]]`).
+9. **pr_diff refused every non-https clone URL**, so it could not read a local GRASP server.
+   It now accepts plain http only to loopback, and only with `--allow-local-git`. PR clone URLs
+   are attacker-chosen, so this is never on by default. Property I13 covers it with 2,000
+   random URLs plus tricks like `localhost@evil.com`.
+- The signing e2e's dedupe test is now honest fault injection. The real runner really
+  publishes, then reports a timeout; the retry reconciles against the real relay and gets
+  `already_published`, with exactly one comment. Before, it ran the argv by hand.

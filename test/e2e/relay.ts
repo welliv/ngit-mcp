@@ -1,16 +1,18 @@
 // A tiny NIP-01 relay for tests (in-process, 127.0.0.1 only). Verifies signatures,
 // applies replaceable-event semantics, serves NIP-11.
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { verifyEvent } from 'nostr-tools';
 import { matchFilter } from 'nostr-tools/filter';
 import { EventStore, type NEvent } from '../../src/cache.js';
 
-export async function startRelay(port = 0) {
+export interface RelayHooks { onEvent?: (e: NEvent) => void; http?: (req: IncomingMessage, res: ServerResponse) => boolean; }
+export async function startRelay(port = 0, hooks: RelayHooks = {}) {
   const store = new EventStore();
   const received: NEvent[] = [];
   const subs = new Map<WebSocket, Map<string, Record<string, unknown>[]>>();
   const http = createServer((req, res) => {
+    if (hooks.http?.(req, res)) return;
     res.writeHead(200, { 'content-type': 'application/nostr+json', 'access-control-allow-origin': '*' });
     res.end(JSON.stringify({ name: 'test-relay', supported_nips: [1, 11], software: 'ngit-mcp-test' }));
   });
@@ -26,6 +28,7 @@ export async function startRelay(port = 0) {
         if (!verifyEvent(e as never)) { ws.send(JSON.stringify(['OK', e?.id, false, 'invalid: bad signature'])); return; }
         received.push(e);
         const changed = store.add(e);
+        if (changed) hooks.onEvent?.(e);
         ws.send(JSON.stringify(['OK', e.id, true, changed ? '' : 'duplicate:']));
         if (changed) for (const [c, m2] of subs) for (const [sid, fs] of m2) if (fs.some((f) => matchFilter(f as never, e as never))) c.send(JSON.stringify(['EVENT', sid, e]));
       } else if (m[0] === 'REQ') {

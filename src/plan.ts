@@ -1,6 +1,6 @@
 // Signing: plan -> token -> commit. A plan is pure data; its token is the SHA-256 of
 // its canonical JSON, so the token commits to the exact argv bytes that will run.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { nip19 } from 'nostr-tools';
 import { classify, signEnv, RETRYABLE, type Outcome } from './run.js';
 import { ToolError, type Reader, type Runner } from './reads.js';
@@ -23,7 +23,7 @@ export interface Step { bin: 'ngit' | 'git'; args: string[]; cwd: string; }
 /** What reconcile looks for on relays to decide "this was already published". */
 export interface Idem { kinds: number[]; author: string; root?: string; subject?: string; content?: string; tip?: string; }
 export interface Plan {
-  v: 1; action: ActionInput['action']; repo: string; repo_key: string; signer: string;
+  v: 1; nonce: string; action: ActionInput['action']; repo: string; repo_key: string; signer: string;
   steps: Step[]; expect_head?: string; checkout?: string; idem: Idem; created_at: number; preview: Record<string, unknown>;
 }
 
@@ -37,7 +37,7 @@ export const tokenOf = (p: Plan) => `ngp_${createHash('sha256').update(canonical
 const STATUS_KIND: Record<string, number> = { close: KIND.CLOSED, reopen: KIND.OPEN, ready: KIND.OPEN, draft: KIND.DRAFT, resolved: KIND.APPLIED, applied: KIND.APPLIED };
 const ALLOWED_TO: Record<On, string[]> = { pr: ['close', 'reopen', 'draft', 'ready', 'applied'], issue: ['close', 'reopen', 'resolved'] };
 
-export interface Job { token: string; state: 'running' | 'done' | 'failed' | 'already_published'; attempt: number; started: number; finished?: number; outcomes: Outcome[]; error?: { code: string; message: string; retryable: boolean }; warnings: string[]; done: Promise<void>; }
+export interface Job { token: string; state: 'running' | 'done' | 'failed' | 'already_published'; attempt: number; started: number; firstStarted: number; finished?: number; outcomes: Outcome[]; error?: { code: string; message: string; retryable: boolean }; warnings: string[]; done: Promise<void>; }
 
 export class Signer {
   readonly plans = new Map<string, Plan>();
@@ -73,7 +73,8 @@ export class Signer {
     const who = await this.whoami(cwd);
     const signerHex = nip19.decode(who).data as string;
     const g = ['--repo', ref.url];
-    const base = { v: 1 as const, action: a.action, repo: ref.url, repo_key: ref.key, signer: who, created_at: Math.floor(this.now() / 1000) };
+    // nonce: two identical requests are two plans (A→B→A status changes in one second must all run).
+    const base = { v: 1 as const, nonce: randomBytes(8).toString('hex'), action: a.action, repo: ref.url, repo_key: ref.key, signer: who, created_at: Math.floor(this.now() / 1000) };
     let steps: Step[], idem: Idem, preview: Record<string, unknown>, expect_head: string | undefined;
     switch (a.action) {
       case 'pr_open': case 'pr_update': {
@@ -150,10 +151,10 @@ export class Signer {
   }
 
   /** Has an event matching the plan already reached the repo's relays (since planning)? */
-  async reconcile(p: Plan): Promise<NEvent | undefined> {
+  async reconcile(p: Plan, sinceSec: number): Promise<NEvent | undefined> {
     const idx = await this.reader.index(this.reader.ref(p.repo));
     await idx.sync();
-    const t0 = p.created_at - 5;
+    const t0 = sinceSec - 1;
     return idx.store.all().find((e) => e.pubkey === p.idem.author && e.created_at >= t0 && p.idem.kinds.includes(e.kind)
       && (p.idem.root === undefined || rootOf(e) === p.idem.root || e.tags.some((t) => t[1] === p.idem.root))
       && (p.idem.subject === undefined || tag(e, 'subject') === p.idem.subject)
@@ -187,11 +188,13 @@ export class Signer {
     }
     // Before ANY retry the relays must conclusively say "not published". If they cannot
     // be reached we refuse: absence of evidence is not evidence of absence.
+    // Only events created after THIS plan's first attempt began can be ours. A first attempt
+    // therefore has nothing to reconcile (doing so made A→B→A status changes look done).
     let found: NEvent | undefined;
-    try { found = await this.reconcile(p); } catch (e) {
-      if (prev) throw new ToolError('reconcile_inconclusive', `cannot confirm on relays whether the previous attempt was published (${(e as Error).message}); try again when relays are reachable`, true);
+    if (prev) try { found = await this.reconcile(p, Math.floor(prev.firstStarted / 1000)); } catch (e) {
+      throw new ToolError('reconcile_inconclusive', `cannot confirm on relays whether the previous attempt was published (${(e as Error).message}); try again when relays are reachable`, true);
     }
-    const job: Job = { token, state: 'running', attempt: (prev?.attempt ?? 0) + 1, started: this.now(), outcomes: [], warnings: [], done: Promise.resolve() };
+    const job: Job = { token, state: 'running', attempt: (prev?.attempt ?? 0) + 1, started: this.now(), firstStarted: prev?.firstStarted ?? this.now(), outcomes: [], warnings: [], done: Promise.resolve() };
     this.byToken.set(token, job);
     if (found) { job.state = 'already_published'; job.finished = this.now(); job.warnings.push(`found matching event ${nip19.neventEncode({ id: found.id })} on relays; not publishing again`); return job; }
     job.done = (async () => {

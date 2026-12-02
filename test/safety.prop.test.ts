@@ -82,3 +82,15 @@ describe('I9/I10: environments', () => {
     }), { numRuns: RUNS / 3 });
   });
 });
+
+describe('I13: PR clone URLs (attacker-chosen) can only make us fetch https, or loopback http when opted in', async () => {
+  const { fetchable } = await import('../src/reads.js');
+  it('random URLs', () => {
+    fc.assert(fc.property(fc.oneof(fc.webUrl(), fc.constantFrom('http://127.0.0.1:8080/x.git', 'http://localhost/x', 'http://[::1]:1/x', 'file:///etc', 'ssh://h/x', 'http://127.0.0.1.evil.com/x', 'http://localhost@evil.com/x', 'git://h/x', 'ext::sh -c x')), fc.boolean(), (u, local) => {
+      const ok = fetchable(u, local);
+      if (ok) expect(/^https:\/\//.test(u) || (local && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(u))).toBe(true);
+      if (!local && !u.startsWith('https://')) expect(ok).toBe(false);
+      if (/evil\.com/.test(u) && !u.startsWith('https://')) expect(ok).toBe(false);
+    }), { numRuns: 2000 });
+  });
+});
