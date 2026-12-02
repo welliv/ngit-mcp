@@ -38,7 +38,7 @@ export function readEnv(stateDir: string, base: NodeJS.ProcessEnv = process.env)
     writeFileSync(gitconfig, '[nostr]\n\tsigner-socket = false\n[user]\n\tname = ngit-mcp-reader\n\temail = reader@invalid\n');
   }
   const env: NodeJS.ProcessEnv = {};
-  for (const k of PASS_ENV) if (base[k] !== undefined) env[k] = base[k];
+  for (const k of Object.keys(base)) if (PASS_ENV.includes(k) || /^NGIT_(RELAY|HTTP)_[A-Z_]+$/.test(k)) env[k] = base[k];
   Object.assign(env, {
     HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local/share'),
     XDG_CACHE_HOME: join(home, '.cache'), GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1',

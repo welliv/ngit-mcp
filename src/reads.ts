@@ -4,7 +4,7 @@ import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { nip19 } from 'nostr-tools';
-import { run as realRun, readEnv, classify, type RunResult, type RunOpts, type Outcome } from './run.js';
+import { run as realRun, readEnv, classify, RETRYABLE, type RunResult, type RunOpts, type Outcome } from './run.js';
 import { SWRCache } from './cache.js';
 import { parseRepo, RepoIndex, makePool, type Pool, type RepoRef } from './nostr.js';
 import { assertEventId, assertLabel, hexId, redact, type Trust, NPUB_RE } from './safety.js';
@@ -65,7 +65,8 @@ export class Reader {
     const key = `${r.key}|${cmd}|${args.join('\u0001')}`;
     const hit = await this.cache.get(key, async () => {
       const o = await this.ngitRaw(r, cmd, args, false);
-      if (!o.ok && o.error?.code === 'not_a_git_repo') throw new ToolError('not_a_git_repo', o.error.message);
+      // Failures are thrown, never cached: a relay outage must not overwrite good data.
+      if (!o.ok) throw new ToolError(o.error!.code, o.error!.message, RETRYABLE.has(o.error!.code));
       return o;
     }, fresh);
     return { out: hit.value, meta: { cache: hit.source, age_ms: Math.round(hit.ageMs), ms: +(performance.now() - t0).toFixed(2), ...(hit.refreshError ? { refresh_error: hit.refreshError } : {}) } };

@@ -25,7 +25,12 @@ export class SWRCache<V> {
    * serve it anyway and refresh in the background. */
   async get(key: string, fetcher: () => Promise<V>, fresh = false): Promise<Hit<V>> {
     const e = this.entries.get(key);
-    if (!e || fresh) return { value: await this.fetch(key, fetcher), ageMs: 0, source: 'fetched' };
+    if (!e) return { value: await this.fetch(key, fetcher), ageMs: 0, source: 'fetched' };
+    if (fresh) {
+      // A failed refresh never replaces good data: serve the last good value, flagged.
+      try { return { value: await this.fetch(key, fetcher), ageMs: 0, source: 'fetched' }; }
+      catch (err) { return { value: e.value, ageMs: this.now() - e.at, source: 'stale', refreshError: String((err as Error)?.message ?? err) }; }
+    }
     const ageMs = this.now() - e.at;
     if (e.dirty || ageMs > this.maxAgeMs) {
       this.fetch(key, fetcher).catch(() => { /* recorded on entry */ });

@@ -105,3 +105,23 @@ describe('SWR cache', () => {
     const after = await c.get('k', async () => 9); expect(after.value).toBe(2); expect(after.refreshError).toMatch(/relay down/);
   });
 });
+
+describe('regression: relay outage must never poison the cache (found by the real e2e)', () => {
+  it('for any sequence of ok/failed fetches, reads return the last good value once one exists', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.tuple(fc.boolean(), fc.boolean()), { minLength: 1, maxLength: 20 }), async (seq) => {
+      let now = 0; const c = new SWRCache<number>(5, () => now);
+      let lastGood: number | undefined; let i = 0;
+      for (const [ok, fresh] of seq) {
+        now += 10; i++;
+        const val = i;
+        const f = async () => { if (!ok) throw new Error('relays unreachable'); return val; };
+        let got: number | undefined; try { got = (await c.get('k', f, fresh)).value; } catch { got = undefined; }
+        await c.settle();
+        if (lastGood === undefined) { if (ok) lastGood = val; continue; }
+        expect(got).toBeDefined();
+        if (ok && fresh) expect(got).toBe(val);
+        if (ok) lastGood = val;
+      }
+    }), { numRuns: 2000 });
+  });
+});

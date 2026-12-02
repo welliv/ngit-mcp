@@ -1,4 +1,5 @@
 // MCP tool surface.
+import { mkdirSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { Reader, ToolError, listArgs, STATUSES, type Runner } from './reads.js';
@@ -88,7 +89,7 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool } 
     signer = new Signer(reader, runner);
     const s = signer;
     server.registerTool('ngit_whoami', { description: 'Which Nostr identity would sign (npub + backend). Never returns secrets.', inputSchema: {}, annotations: RO },
-      () => guard(async () => { const w = await s.whoami(reader.cfg.stateDir); return { npub: w.npub }; }));
+      () => guard(async () => { mkdirSync(cfg.stateDir, { recursive: true }); const w = await s.whoami(cfg.stateDir); return { npub: w.npub }; }));
     const action = z.discriminatedUnion('action', [
       z.object({ action: z.literal('pr_open'), repo, checkout: z.string(), base: z.string().describe('commits base..HEAD are proposed'), subject: z.string(), description: z.string(), target_branch: z.string().optional() }),
       z.object({ action: z.literal('pr_update'), repo, checkout: z.string(), base: z.string(), pr: z.string() }),

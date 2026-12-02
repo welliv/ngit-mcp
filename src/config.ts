@@ -34,7 +34,7 @@ export function parseConfig(argv: string[], env: NodeJS.ProcessEnv = process.env
     gitBin: env.NGIT_MCP_GIT_BIN ?? 'git',
     stateDir: vals('state-dir').at(-1) ?? env.NGIT_MCP_STATE_DIR ?? join(homedir(), '.local/state/ngit-mcp'),
     maxAgeMs: num('max-age-ms', 30_000),
-    readTimeoutMs: num('read-timeout-ms', 20_000),
+    readTimeoutMs: num('read-timeout-ms', 12_000),
     signDeadlineMs: num('sign-deadline-ms', 120_000),
     waitMs: num('wait-ms', 40_000),
     live: !flag('no-live') && env.NGIT_MCP_LIVE !== '0',

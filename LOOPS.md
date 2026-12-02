@@ -42,3 +42,23 @@ Counterexamples found and fixed:
    through raw: fencing was by key (subject/description/…). Fixed: deep-wrap every string by
    FORMAT allow-list (ids, hashes, enum words, numbers, timestamps stay raw); nested objects use
    their own `author`. Also deleted the per-key shaper.
+
+## Loop 4 — REAL signing end to end, safely (test/e2e, `./test/e2e/run.sh`)
+Real ngit 3.2.0 + real Schnorr signatures with a throwaway key generated per run, against an
+in-process NIP-01 relay, inside `unshare -rn` (only loopback exists; verified `curl
+relay.ngit.dev` fails in the namespace). The user's ngit login is never read or used.
+8 tests: whoami, plan→commit issue (signed 1621 lands, list shows it fenced), same token twice
+(no second publish), **dedupe against a real relay** (attempt #1 published by hand with the
+exact planned argv → `ngit_commit` returns `already_published`, relay holds exactly one
+comment), label + close status, tampered token refused, no secret in any output, relay outage.
+Bugs found by the e2e and fixed:
+6. `ngit_whoami` failed when the state dir did not exist yet (spawn cwd ENOENT). Fixed.
+7. **Cache poisoning on relay outage**: with the relay down, ngit does not fail fast — it hung
+   until the 20 s read deadline — and the failed Outcome was *stored in the cache*, so every
+   later read returned the error instead of the last good list. Fixed: failures are thrown and
+   never cached; `fresh:true` on failure serves the last good value flagged `stale` with
+   `refresh_error`; read deadline lowered to 12 s. New property (2000 runs): for any sequence
+   of ok/failed fetches, a read after the first good fetch always returns a value.
+Learned: whoami JSON is `accounts[{active,npub,signers[...]}]` + `socket{}`; `issue create
+--json` returns `{action:"created", id, url}`; ngit writes the *name* of the credential entry
+(not the key) to git config.
