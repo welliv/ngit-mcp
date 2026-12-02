@@ -377,3 +377,27 @@ Script: `test/e2e/explore/walkthrough.ts`. Output: `bench/onboard-walkthrough.tx
 - Tests: unit (fake ngit) + e2e (real ngit, local relay) for email-only, a renamed follow-up,
   restart, and scanning instead.
 - **Full runs:** unit 60/60 (exit 0), e2e 28/28 (exit 0).
+
+## Loop 18 — the email backup becomes mandatory (stricter than nstart)
+- **Decision (owner: "go"):** nstart lets people skip both the email and the password. We don't.
+  The newcomer gives name + email (no skip: "skip" gets one line of why and a re-ask), then
+  finishes on the local page. The user's own mail app is the sender (`mailto:`), so no
+  third-party mail server sees the backup and we run none.
+- **Order: page-driven creation.** `ngit account create` runs only when a valid passphrase is
+  POSTed. Abandoning the page leaves no key, no profile and no unlocked tool. Create-in-chat-first
+  was rejected: it leaves an unbacked account if the user walks away.
+- **Unlock only after the user confirms the email was sent** (`/confirm`, `sent:true`, and a
+  backup produced in this process). A marker file in the state dir means a later session
+  returns to the backup page, not to the chat "yes". `create()` no longer unlocks anything.
+- **Page:** passphrase ×2 (`type=password`), ≥12 characters (≤256, ≥5 distinct, NFKC), one
+  warning ("If you lose this passphrase, nobody, including us, can recover your account."), a
+  "saved" checkbox, then "Open my email app" (+ copy/download of npub + ncryptsec only) and an
+  "I sent it, and I can see it…" tick. The QR and plain-text key paths were removed; there is no
+  plain-nsec route anywhere. NIP-49 log_n 16, ksb 0x02.
+- **Hosted (`--no-local-page`): refused,** with a pointer to a signer app. The mandatory backup needs a page the user can open.
+- **Tests:** mandatory email, passphrase rules, ncryptsec parsed to version 0x02 / log_n 16 /
+  ksb 0x02 and decrypting to ngit's key, no nsec routes, token/Host/Origin checks, locked
+  until confirm (also across sessions), hosted refusal, I19 including the page's own
+  responses. New invariant I20.
+- **Full runs:** unit 62/62, e2e 28/28 (both exit 0).
+

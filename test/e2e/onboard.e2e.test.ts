@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import * as nip49 from 'nostr-tools/nip49';
+import { bech32 } from '@scure/base';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startRelay } from './relay.js';
@@ -139,7 +140,7 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     return R;
   }
   const exportKey = async (home: string) => (await new Promise<string>((ok) => execFile('ngit', ['account', 'export-keys', '--secret'], { cwd: home, env: signEnvFor(home), encoding: 'utf8' }, (_e, out) => ok(out.trim()))));
-  const backup = async (page: string, password: string, origin?: string) => (await fetch(`${page}backup`, { method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: JSON.stringify({ password }) }));
+  const post = async (page: string, route: 'backup' | 'confirm', body: object, origin?: string) => fetch(`${page}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: JSON.stringify(body) });
 
   it('expert pastes a bunker link (promenade-style: separate bunker key, no encryption); signing works through it', async () => {
     const m = await mcp(); const user = generateSecretKey(); const sig = fakeSigner({ mode: 'promenade', userSk: user }); open.push(() => sig.close());
@@ -150,109 +151,136 @@ d('e2e onboarding (isolated network, fake signer)', () => {
     expect(sig.log).toContain('sign_event');
   }, 120_000);
 
-  it('newcomer with email: exactly 2 questions, account made by ngit on this machine, profile on the (local) relays, backup page, no secret ever in output', async () => {
-    const m = await mcp([]); // default storage: no keychain here, so ngit falls back to its file store
-    const t0 = Date.now();
+  // ---- newcomer wizard: the email backup is mandatory ----
+  const PASS = 'correct horse battery staple';
+  const wizard = async (m: Awaited<ReturnType<typeof mcp>>, name = 'Ada Lovelace', email = 'ada@example.org') => {
+    await m.call('ngit_connect', { name });
+    const r = await m.call('ngit_connect', { email });
+    expect(r.json.state, r.raw).toBe('backup');
+    return /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(r.json.say)![1]!;
+  };
+  const accounts = (home: string) => new Promise<number>((ok) => execFile('ngit', ['account', 'whoami', '--json', '--offline'], { cwd: home, env: signEnvFor(home), encoding: 'utf8' }, (_e, out) => { try { ok(JSON.parse(out).accounts?.length ?? 0); } catch { ok(0); } }));
+  const sessionOn = async (home: string, flags: string[] = []) => {
+    const cfg = { ...parseConfig(['--state-dir', join(home, 'state'), '--signer-relay', relay.url, '--secret-storage', 'git-config', ...flags], { NGIT_MCP_SIGN_HOME: home }), waitMs: 1000, signDeadlineMs: 45_000 };
+    const b = buildServer(cfg); const [x, y] = InMemoryTransport.createLinkedPair(); const cl = new Client({ name: 'e', version: '0' });
+    await Promise.all([b.server.connect(x), cl.connect(y)]); open.push(() => { b.connector?.close(); void cl.close(); });
+    const call = async (n: string, a: object = {}) => { const r = (await cl.callTool({ name: n, arguments: a })) as any; seen.push(JSON.stringify(r)); return JSON.parse(r.content[0].text); };
+    return { call, tools: async () => (await cl.listTools()).tools.map((z) => z.name) };
+  };
+  const parts = (nc: string) => { const b = bech32.fromWords(bech32.decode(nc as `ncryptsec1${string}`, 5000).words); return { version: b[0], logn: b[1], ksb: b[2 + 16 + 24] }; };
+
+  it('newcomer: name, required email, passphrase page, mail, confirm: connected only then; backup is NIP-49 log_n 16 ksb 2; no secret in any output', async () => {
+    const m = await mcp(); const relayBefore = relay.received.length;
     const open1 = await m.call('ngit_connect');
-    expect(open1.json.say).toMatch(/New to Nostr\? Just tell me your name and I'll set you up here\.$/);
-    const q2 = await m.call('ngit_connect', { name: '  Ada   Lovelace ' });
-    expect(q2.json).toMatchObject({ state: 'question', say: 'Email for your backup? (optional)' });
-    expect(await m.tools()).not.toContain('ngit_plan'); // a question creates nothing
-    const done = await m.call('ngit_connect', { name: 'Ada Lovelace', email: 'ada@example.org' });
-    expect(done.json.state, done.raw).toBe('connected');
-    const page = /open (http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(done.json.say)![1]!;
-    expect(done.json.say).toMatch(new RegExp(`^Last step: open http://127\\.0\\.0\\.1:\\d+/[0-9a-f]{32}/backup and choose a backup password\\.\\n✓ You're on Nostr as Ada Lovelace \\(npub1.{5}….{4}\\)\\. Nothing is posted until you approve it\\.$`));
-    console.log(`[onboard] newcomer: ${Date.now() - t0} ms, 3 tool calls, 2 questions`);
-    expect(await m.tools()).toEqual(expect.arrayContaining(['ngit_plan', 'ngit_commit']));
-    const prof = relay.received.find((e) => e.kind === 0 && nip19.npubEncode(e.pubkey) === done.json.npub);
-    expect(JSON.parse(prof!.content)).toEqual({ name: 'Ada Lovelace' });
-    // the backup page: only from our own origin, only with a real password
-    expect((await backup(page, 'correct horse battery', 'http://evil.example')).status).toBe(403);
-    expect((await (await backup(page, 'short')).json()).error).toBe('Use at least 8 characters.');
-    expect(await (await fetch(`${page}backup`)).text()).toContain('Make my backup');
-    expect((await fetch(page.replace(/[0-9a-f]{32}/, '0'.repeat(32)) + 'backup')).status).toBe(404); // token required
-    const u = new URL(`${page}status`); // DNS rebinding: a foreign Host header is refused
-    expect(await new Promise((ok) => request({ host: '127.0.0.1', port: u.port, path: u.pathname, headers: { host: 'evil.example' } }, (x) => ok(x.statusCode)).end())).toBe(421);
-    const b = await (await backup(page, 'correct horse battery')).json();
-    expect(b.email).toBe('ada@example.org'); expect(b.qr).toContain('<svg');
-    const nsec = await exportKey(m.home); // read here by the TEST only, to prove it never leaked
-    expect(nsec).toMatch(/^nsec1/);
-    const sk = nip19.decode(nsec as `nsec1${string}`).data;
-    expect(Buffer.from(nip49.decrypt(b.ncryptsec, 'correct horse battery')).equals(Buffer.from(sk))).toBe(true);
-    await signedIssue(m, sk); // ngit really signs with the new key
+    expect(open1.json.say).toBe('Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I\'ll set you up here.');
+    const q2 = await m.call('ngit_connect', { name: 'Ada Lovelace' });
+    expect(q2.json).toMatchObject({ state: 'question', say: 'Email for your backup?' });
+    // the email cannot be skipped
+    for (const e of ['', 'skip', 'no']) expect((await m.call('ngit_connect', { email: e })).json.say).toBe('I need your email: your encrypted backup goes there, and it\'s the only way back in if you lose this device. What is it?');
+    expect((await m.call('ngit_connect', { email: 'nope' })).json.say).toBe('That email doesn\'t look right. Try again.');
+    expect(await accounts(m.home)).toBe(0);
+    const d = await m.call('ngit_connect', { email: 'ada@example.org' });
+    expect(d.json.state).toBe('backup');
+    expect(d.json.say).toMatch(/^Almost there\. Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup and choose a passphrase\.$/);
+    const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(d.json.say)![1]!;
+    // nothing exists yet: no key, no profile, writing locked
+    expect(await accounts(m.home)).toBe(0); expect(relay.received.length).toBe(relayBefore); expect(await m.tools()).not.toContain('ngit_plan');
+    const html = await (await fetch(`${page}backup`)).text();
+    for (const s of ['If you lose this passphrase, nobody, including us, can recover your account.', 'I saved my passphrase somewhere safe', 'I sent it, and I can see it in my inbox or sent folder', 'Your Nostr account', 'type=password']) expect(html).toContain(s);
+    expect(html).not.toMatch(/nsec1/);
+    // token, host and origin checks
+    expect((await fetch(page.replace(/[0-9a-f]{32}/, '0'.repeat(32)) + 'backup')).status).toBe(404);
+    const foreign = await new Promise<number>((ok) => { const u = new URL(`${page}backup`); request({ host: u.hostname, port: u.port, path: u.pathname, headers: { host: 'evil.example' } }, (r) => { r.resume(); ok(r.statusCode!); }).end(); });
+    expect(foreign).toBe(421); // DNS rebinding
+    expect((await post(page, 'backup', { password: PASS, saved: true }, 'http://evil.example')).status).toBe(403);
+    expect((await post(page, 'confirm', { sent: true }, 'http://evil.example')).status).toBe(403);
+    for (const r of ['nsec', 'export', 'key', 'download']) expect((await fetch(`${page}${r}`)).status).toBe(404); // no plain-nsec route
+    // passphrase rules (server side), each failure creates nothing
+    const bad = async (b: object) => (await (await post(page, 'backup', b)).json()).error;
+    expect(await bad({ password: 'short', saved: true })).toBe('Use at least 12 characters. A few random words work well.');
+    expect(await bad({ password: 'aaaaaaaaaaaaaaaa', saved: true })).toBe('Mix it up a little: that one repeats too much.');
+    expect(await bad({ password: PASS, saved: false })).toBe('Please tick the box to say you saved your passphrase.');
+    expect(await bad({ password: 'x'.repeat(300), saved: true })).toBe('That passphrase is too long.');
+    expect((await post(page, 'confirm', { sent: true })).status).toBe(400); // nothing to confirm yet
+    expect(await accounts(m.home)).toBe(0);
+    // poll like QR pairing while the user works on the page
+    const polling = until(m.call, (x) => x.json.state === 'connected', 2);
+    const b = await (await post(page, 'backup', { password: PASS, saved: true })).json();
+    expect(Object.keys(b).sort()).toEqual(['email', 'ncryptsec', 'npub']); expect(b.email).toBe('ada@example.org');
+    expect(await accounts(m.home)).toBe(1); expect(await m.tools()).not.toContain('ngit_plan'); // key exists, still locked
+    const nsec = await exportKey(m.home); const sk = nip19.decode(nsec as `nsec1${string}`).data;
+    expect(b.npub).toBe(nip19.npubEncode(getPublicKey(sk)));
+    expect(Buffer.from(nip49.decrypt(b.ncryptsec, PASS)).equals(Buffer.from(sk))).toBe(true);
+    expect(parts(b.ncryptsec)).toEqual({ version: 2, logn: 16, ksb: 2 });
+    expect(() => nip49.decrypt(b.ncryptsec, 'wrong passphrase!!')).toThrow();
+    expect((await post(page, 'confirm', { sent: false })).status).toBe(400);
+    expect(await m.tools()).not.toContain('ngit_plan');
+    expect(relay.received.some((e: any) => e?.kind === 0 && e.pubkey === getPublicKey(sk) && JSON.parse(e.content).name === 'Ada Lovelace')).toBe(true);
+    expect((await post(page, 'confirm', { sent: true })).status).toBe(200);
+    const done = await polling;
+    expect(done.json.say).toMatch(/^✓ You're on Nostr as Ada Lovelace \(npub1.{5}….{4}\)\. Your encrypted backup is in your email\. Nothing is posted until you approve it\.$/);
+    expect(await m.tools()).toContain('ngit_plan');
+    await signedIssue(m, sk);
+    // a later "back up again" uses the same page, and needs a fresh passphrase
+    expect((await m.call('ngit_connect', { backup: true })).json.say).toBe(`Open ${page}backup to make a fresh backup of your key.`);
+    const b2 = await (await post(page, 'backup', { password: 'another long passphrase', saved: true })).json();
+    expect(Buffer.from(nip49.decrypt(b2.ncryptsec, 'another long passphrase')).equals(Buffer.from(sk))).toBe(true);
+    // no secret ever reached the model
     const all = seen.join('\n');
-    for (const secret of [nsec, Buffer.from(sk).toString('hex'), b.ncryptsec]) expect(all).not.toContain(secret);
+    for (const secret of [nsec, Buffer.from(sk).toString('hex'), b.ncryptsec, b2.ncryptsec, PASS, 'another long passphrase']) expect(all).not.toContain(secret);
     expect(all).not.toMatch(/(nsec1|ncryptsec1)[02-9ac-hj-np-z]{20}/);
-  }, 120_000);
+  }, 180_000);
+
+  it('abandoning after the passphrase does not unlock writing, even in a later session; finishing does', async () => {
+    const m = await mcp(); const page = await wizard(m, 'Dan');
+    await post(page, 'backup', { password: PASS, saved: true }); // account exists now, email never confirmed
+    m.built.connector?.close();
+    const s2 = await sessionOn(m.home);
+    const r = await s2.call('ngit_connect');
+    expect(r.state).toBe('backup'); expect(r.say).toMatch(/^Still waiting for your backup\. Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup$/);
+    expect((await s2.call('ngit_connect', { confirm: true })).state).toBe('backup'); // chat cannot skip it
+    expect(await s2.tools()).not.toContain('ngit_plan');
+    const p2 = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(r.say)![1]!;
+    expect((await post(p2, 'confirm', { sent: true })).status).toBe(400); // must re-make the backup in this session first
+    expect((await post(p2, 'backup', { password: PASS, saved: true })).status).toBe(200);
+    expect((await post(p2, 'confirm', { sent: true })).status).toBe(200);
+    expect((await s2.call('ngit_connect')).state).toBe('connected');
+    expect(await s2.tools()).toContain('ngit_plan');
+    // a third session finds a finished account: the usual one-yes unlock, no backup page
+    const s3 = await sessionOn(m.home);
+    expect((await s3.call('ngit_connect')).state).toBe('confirm');
+  }, 180_000);
 
   it('email-only follow-up uses the pending name; a new name replaces it; restart or a scan drops it', async () => {
-    // The live bug: ngit_connect({name}) then {email:''} without the name fell through to "Still waiting".
-    const m = await mcp(); const sig = fakeSigner(); open.push(() => sig.close());
-    const q = await m.call('ngit_connect', { name: 'Ada' });
-    expect(q.json).toMatchObject({ state: 'question', say: 'Email for your backup? (optional)' });
-    expect(q.json.next).not.toMatch(/same name/);
-    const skip = await m.call('ngit_connect', { email: 'skip' }); // no name — this is the live-test call
-    expect(skip.json.say, skip.raw).toMatch(/^✓ You're on Nostr as Ada \(npub1.{5}….{4}\)\. Nothing is posted until you approve it\.$/);
-
-    const m2 = await mcp();
-    await m2.call('ngit_connect', { name: 'Ada' });
-    await m2.call('ngit_connect', { name: 'Eve' }); // changed their name before answering
-    const eve = await m2.call('ngit_connect', { email: '' });
-    expect(eve.json.say).toMatch(/^✓ You're on Nostr as Eve \(/);
-
-    const m3 = await mcp();
-    await m3.call('ngit_connect', { name: 'Ada' });
-    const again = await m3.call('ngit_connect', { restart: true }); // changed their mind: back to the QR
-    expect(again.json.state).toBe('waiting');
-    expect(again.json.say).toMatch(/^Open your Nostr signer app/);
-    const orphan = await m3.call('ngit_connect', { email: '' }); // pending name was dropped
-    expect(orphan.json.say).toBe('What should people call you?');
-
-    const m4 = await mcp();
-    const qr = await m4.call('ngit_connect');
-    await m4.call('ngit_connect', { name: 'Ada' });
-    await sig.scan(qr.json.pairing_code); // they scanned instead of answering the email
-    const c = await m4.call('ngit_connect', { wait_s: 50 });
-    expect(c.json).toMatchObject({ state: 'connected', npub: nip19.npubEncode(sig.userPk) });
-    expect(c.json.say).toMatch(/^✓ Connected as /);
-    expect(c.json.name ?? '').not.toBe('Ada');
-    const late = await m4.call('ngit_connect', { email: '' }); // too late: already connected via the signer
-    expect(late.json.state).toBe('connected');
-    expect(late.json.say).toMatch(/^✓ Connected as /);
-  }, 120_000);
-
-  it('newcomer who skips email: no off-chat step at all', async () => {
     const m = await mcp();
-    await m.call('ngit_connect', { name: 'Bob' });
-    const d = await m.call('ngit_connect', { email: '' }); // name is remembered from the question
-    expect(d.json.say).toMatch(/^✓ You're on Nostr as Bob \(npub1.{5}….{4}\)\. Nothing is posted until you approve it\.$/);
-    // a later "move my key to my phone" goes to the local page, never the chat
-    expect((await m.call('ngit_connect', { backup: true })).json.say).toMatch(/^Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup to back up your key or move it to your phone\.$/);
-    // an account already exists now: a second "I'm new" asks instead of silently switching identity
-    const again = await m.call('ngit_connect', { name: 'Mallory', email: '' });
-    expect(again.json).toMatchObject({ state: 'exists' }); expect(again.json.say).toMatch(/^This computer already has a Nostr account: Bob/);
-  }, 120_000);
+    expect((await m.call('ngit_connect', { name: 'Ada' })).json.say).toBe('Email for your backup?');
+    expect((await m.call('ngit_connect', { name: 'Eve' })).json.say).toBe('Email for your backup?'); // a new name replaces the old
+    const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec((await m.call('ngit_connect', { email: 'eve@example.org' })).json.say)![1]!; // no name: the live-test call
+    await post(page, 'backup', { password: PASS, saved: true }); await post(page, 'confirm', { sent: true });
+    expect((await m.call('ngit_connect')).json.say).toMatch(/as Eve \(/);
+    const m3 = await mcp(); await m3.call('ngit_connect', { name: 'Zed' }); await m3.call('ngit_connect', { restart: true });
+    expect((await m3.call('ngit_connect', { email: 'z@example.org' })).json.say).toBe('What should people call you?'); // pending name was dropped
+    const m4 = await mcp(); const sig = fakeSigner(); open.push(() => sig.close());
+    await m4.call('ngit_connect', { name: 'Ada' });
+    const qr = await m4.call('ngit_connect', { restart: true });
+    await sig.scan(qr.json.pairing_code); // they scanned instead of answering the email
+    expect((await until(m4.call, (x) => x.json.state === 'connected')).json.state).toBe('connected');
+    expect((await m4.call('ngit_connect', { email: 'late@example.org' })).json.state).toBe('connected'); // no wizard after pairing
+  }, 180_000);
 
-  it('hosted agent (--no-local-page): one question, and one honest line about where the key lives', async () => {
+  it('hosted agent (--no-local-page): refuses to create an account (no place for the mandatory backup), points to the signer app', async () => {
     const m = await mcp(['--secret-storage', 'git-config', '--no-local-page']);
-    const d = await m.call('ngit_connect', { name: 'Cleo' });
-    expect(d.json.say).toMatch(/^✓ You're on Nostr as Cleo \(.+\)\. Nothing is posted until you approve it\.\nYour key is kept on the machine running me, not in this chat\.$/);
-    expect((await m.call('ngit_connect', { backup: true })).json.say).toBe('Your key is on the machine running me. To move it to your phone, run "ngit account export-keys" there.');
-    // next session: no device to scan with, so the user's yes in chat unlocks writing
-    const cfg = { ...parseConfig(['--state-dir', join(m.home, 'state2'), '--no-local-page'], { NGIT_MCP_SIGN_HOME: m.home }), waitMs: 5000 };
-    const b2 = buildServer(cfg); const [x, y] = InMemoryTransport.createLinkedPair(); const cl = new Client({ name: 'e', version: '0' });
-    await Promise.all([b2.server.connect(x), cl.connect(y)]); open.push(() => { b2.connector?.close(); void cl.close(); });
-    const t = async (a: object) => JSON.parse(((await cl.callTool({ name: 'ngit_connect', arguments: a })) as any).content[0].text);
-    const q = await t({});
-    expect(q).toMatchObject({ state: 'confirm' }); expect(q.say).toMatch(/^You're signed in as Cleo \(.+\)\. Shall I post for you when you ask\? You'll still approve every post\.$/);
-    expect((await cl.listTools()).tools.map((z) => z.name)).not.toContain('ngit_plan');
-    expect((await t({ confirm: true })).state).toBe('connected');
-    expect((await cl.listTools()).tools.map((z) => z.name)).toContain('ngit_plan');
+    const o = await m.call('ngit_connect');
+    expect(o.json.say).toBe('Open your Nostr signer app and scan this.\nNew to Nostr? Create an account in a signer app such as Amber or nsec.app, then scan.');
+    const d = await m.call('ngit_connect', { name: 'Cleo', email: 'cleo@example.org' });
+    expect(d.json.state).toBe('unavailable');
+    expect(d.json.say).toBe('I can\'t set up a new account from here: the backup step needs a page on your own computer. Create an account in a signer app such as Amber or nsec.app, then scan the code.');
+    expect(await accounts(m.home)).toBe(0); expect(await m.tools()).not.toContain('ngit_plan');
   }, 120_000);
 
   it('a pasted nsec (as a bunker or as a name) is refused without running ngit, and never echoed', async () => {
     const m = await mcp(); const nsec = nip19.nsecEncode(generateSecretKey());
-    for (const a of [{ bunker: nsec }, { name: nsec }, { name: `I'm ${nsec}`, email: '' }]) {
+    for (const a of [{ bunker: nsec }, { name: nsec }, { name: `I'm ${nsec}`, email: 'a@b.co' }]) {
       const f = await m.call('ngit_connect', a);
       expect(f.isError).toBe(true); expect(f.json.say).toMatch(/Never share it/); expect(f.raw).not.toContain(nsec.slice(5, 30));
     }

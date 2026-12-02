@@ -2,12 +2,15 @@
 // of user: a QR for people who have a signer app, and "tell me your name" for people who don't.
 // Signer owners pair over NIP-46 (we never see a key). Newcomers get a key made by
 // `ngit account create` on this machine, straight into ngit's credential store; the model never
-// sees it. The only time this process touches it is to encrypt a backup (NIP-49) for the
-// local backup page, which the user opens in their own browser.
+// sees it. A newcomer's backup is mandatory: on a local page they pick a passphrase, we NIP-49
+// encrypt the key (log_n 16, ksb 0x02) and they email it to themselves from their own mail app.
+// The account is created only when they submit the passphrase, and writing unlocks only when
+// they confirm the email was sent.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import QRCode from 'qrcode';
 import { nip19 } from 'nostr-tools';
 import * as nip49 from 'nostr-tools/nip49';
@@ -18,7 +21,8 @@ import type { Config } from './config.js';
 export type State =
   | { state: 'idle' }
   | { state: 'waiting'; uri: string; since: number }
-  | { state: 'connected'; npub: string; name?: string; paired: boolean; localKey?: boolean }
+  | { state: 'backup'; name: string; email: string; npub?: string }  // newcomer: passphrase page + email still to do
+  | { state: 'connected'; npub: string; name?: string; paired: boolean; localKey?: boolean; created?: boolean }
   | { state: 'confirm'; npub: string; name?: string }   // a local key from an earlier session: ask before unlocking
   | { state: 'failed'; code: string; message: string };
 
@@ -32,9 +36,8 @@ export class Connector {
   private proc: ChildProcess | undefined;
   private page: { server: Server; base: string; token: string } | undefined;
   private storage: string | undefined;
-  email: string | undefined;  // only used to prefill the backup page's "email it to me" link
   pendingName: string | undefined; // remembered after the email question, so a follow-up can omit the name
-  backedUp = false;
+  private backedUp = false;         // a backup was produced in this process (needed before it can be confirmed)
   constructor(private cfg: Config, private runner: Runner, private onPaired: (npub: string) => void, private now = Date.now) { this.storage = cfg.secretStorage; }
 
   private env() { mkdirSync(this.cfg.stateDir, { recursive: true }); return signEnv(process.env, this.cfg.signHome); }
@@ -98,31 +101,59 @@ export class Connector {
     return this.st;
   }
 
-  /** A brand-new account for someone with no signer: ngit makes the key and stores it. */
   static checkName(name: string): string {
     const n = name.trim().replace(/\s+/g, ' ');
     if (NSEC_LIKE.test(n) || /\b(nsec|ncryptsec)1/i.test(n)) throw new ToolError('invalid_input', 'That looks like a private key. Never share it, not even with me. Use a signer app instead.');
     if (!n || n.length > 50 || /[\u0000-\u001f\u007f]/.test(n)) throw new ToolError('invalid_input', 'Please give me a name of up to 50 characters.');
     return n;
   }
-  async create(name: string): Promise<State> {
-    const n = Connector.checkName(name);
-    const p = this.proc; this.proc = undefined; p?.kill();
-    const r = await this.runner(this.cfg.ngitBin, ['account', 'create', '--name', n, '--json', ...this.storeArgs()], { cwd: this.cfg.stateDir, env: this.env(), timeoutMs: 60_000 });
-    if (r.code !== 0 || r.timedOut) { this.st = { state: 'failed', code: 'create_failed', message: 'ngit could not create the account' }; return this.st; } // never echo ngit's output here
-    await this.finish(true, '', '');
-    return this.st;
+  static checkPassphrase(p: string): string {
+    const chars = [...p.normalize('NFKC')];
+    if (chars.length < 12) throw new ToolError('invalid_input', 'Use at least 12 characters. A few random words work well.');
+    if (chars.length > 256) throw new ToolError('invalid_input', 'That passphrase is too long.');
+    if (new Set(chars).size < 5) throw new ToolError('invalid_input', 'Mix it up a little: that one repeats too much.');
+    return p.normalize('NFKC');
   }
 
-  /** NIP-49-encrypt the active local key for the backup page. The key exists here only for this call. */
-  async backup(password: string): Promise<string> {
-    if (this.st.state !== 'connected' || !this.st.localKey) throw new ToolError('invalid_input', 'no local key to back up');
-    if (password.length < 8 || password.length > 256) throw new ToolError('invalid_input', 'Use at least 8 characters.');
-    const r = await this.runner(this.cfg.ngitBin, ['--signer', this.st.npub, 'account', 'export-keys', '--secret'], { cwd: this.cfg.stateDir, env: this.env(), timeoutMs: 20_000 });
+  /** A newcomer has given a name and email. Nothing exists yet: the page creates the account. */
+  begin(name: string, email: string, npub?: string) {
+    const p = this.proc; this.proc = undefined; p?.kill();
+    this.backedUp = false;
+    this.st = { state: 'backup', name, email, ...(npub ? { npub } : {}) };
+  }
+  private marker() { return join(this.cfg.stateDir, 'backup-pending'); }
+  pendingNpub(): string | undefined { try { return readFileSync(this.marker(), 'utf8').trim(); } catch { return undefined; } }
+  private async create(name: string): Promise<string> {
+    const r = await this.runner(this.cfg.ngitBin, ['account', 'create', '--name', name, '--json', ...this.storeArgs()], { cwd: this.cfg.stateDir, env: this.env(), timeoutMs: 60_000 });
+    const w = r.code === 0 && !r.timedOut ? await this.whoami().catch(() => undefined) : undefined;
+    if (!w) throw new ToolError('create_failed', 'I couldn\'t create your account. Please try again.'); // never echo ngit's output here
+    writeFileSync(this.marker(), w.npub); // until they confirm the email, a restart must not unlock writing
+    return w.npub;
+  }
+
+  /** Create the account if the wizard is waiting for one, then NIP-49-encrypt its key with the passphrase. */
+  async backup(password: string, saved: boolean): Promise<{ ncryptsec: string; npub: string; email: string }> {
+    if (!saved) throw new ToolError('invalid_input', 'Please tick the box to say you saved your passphrase.');
+    const pw = Connector.checkPassphrase(password);
+    const s = this.st;
+    let npub: string;
+    if (s.state === 'backup') { s.npub ??= await this.create(s.name); npub = s.npub; }
+    else { const w = await this.whoami(); if (!w?.localKey) throw new ToolError('invalid_input', 'no local key to back up'); npub = w.npub; }
+    const r = await this.runner(this.cfg.ngitBin, ['--signer', npub, 'account', 'export-keys', '--secret'], { cwd: this.cfg.stateDir, env: this.env(), timeoutMs: 20_000 });
     const m = /nsec1[02-9ac-hj-np-z]{58}/.exec(r.stdout);
     if (r.code !== 0 || !m) throw new ToolError('ngit_error', 'ngit could not read the key');
     const sk = nip19.decode(m[0] as `nsec1${string}`).data;
-    try { return nip49.encrypt(sk, password.normalize('NFKC'), 16, 0x02); } finally { sk.fill(0); }
+    try { const ncryptsec = nip49.encrypt(sk, pw, 16, 0x02); this.backedUp = true; return { ncryptsec, npub, email: s.state === 'backup' ? s.email : '' }; } finally { sk.fill(0); }
+  }
+
+  /** The user says the email is sent: only now is the account done and writing unlocked. */
+  confirmBackup(sent: boolean) {
+    const s = this.st;
+    if (s.state === 'connected' && s.localKey && this.backedUp && sent) return; // a fresh backup of an account that is already unlocked
+    if (s.state !== 'backup' || !s.npub || !this.backedUp || !sent) throw new ToolError('invalid_input', 'Make your backup first, then confirm you sent it.');
+    rmSync(this.marker(), { force: true });
+    this.st = { state: 'connected', npub: s.npub, name: s.name, paired: true, localKey: true, created: true };
+    this.onPaired(s.npub);
   }
 
   /** The one entry point. Returns what to show; never blocks longer than waitMs. */
@@ -130,9 +161,10 @@ export class Connector {
     if (o.useGitConfig) this.storage = 'git-config';
     if (o.bunker) return this.bunker(o.bunker);
     if (this.st.state === 'connected' && this.st.paired && !o.restart) return this.st;
-    if (this.st.state !== 'waiting' || o.restart || !this.proc) {
+    if (this.st.state !== 'waiting' && this.st.state !== 'backup' || o.restart || (this.st.state === 'waiting' && !this.proc)) {
       if ((this.st.state === 'idle' || this.st.state === 'confirm') && !o.restart) {
         const w = await this.whoami().catch(() => undefined);
+        if (w?.localKey && this.cfg.localPage && this.pendingNpub() === w.npub) { this.begin(w.name ?? '', '', w.npub); return this.st; } // backup never finished
         if (w && !this.cfg.readOnly) { this.st = { state: 'connected', ...w, paired: false }; return this.st; }
         if (w?.localKey) { // no device to scan with: the user's yes in chat is the gate
           if (o.confirm) { this.st = { state: 'connected', ...w, paired: true }; this.pendingName = undefined; this.onPaired(w.npub); } else this.st = { state: 'confirm', ...w };
@@ -143,7 +175,7 @@ export class Connector {
       await this.start();
     }
     // wake on any outcome (the QR pairing ending, or a login from another call)
-    for (const end = this.now() + (o.waitMs ?? 0); this.st.state === 'waiting' && this.now() < end;) await new Promise((r) => setTimeout(r, 200));
+    for (const end = this.now() + (o.waitMs ?? 0); (this.st.state === 'waiting' || this.st.state === 'backup') && this.now() < end;) await new Promise((r) => setTimeout(r, 200));
     return this.st;
   }
 
@@ -166,14 +198,14 @@ export class Connector {
     const path = (req.url ?? '').split('?')[0];
     const send = (code: number, type: string, body: string) => res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' }).end(body);
     if (path === `/${token}/status`) return send(200, 'application/json', JSON.stringify(publicState(this.st)));
-    if (path === `/${token}/backup` && req.method === 'POST') {
+    if ((path === `/${token}/backup` || path === `/${token}/confirm`) && req.method === 'POST') {
       if (req.headers.origin && req.headers.origin !== this.page!.base) return send(403, 'text/plain', 'forbidden');
       let body = ''; for await (const c of req) { body += c; if (body.length > 1024) return send(413, 'text/plain', 'too large'); }
       try {
-        const nc = await this.backup(String(JSON.parse(body).password ?? ''));
-        this.backedUp = true;
-        return send(200, 'application/json', JSON.stringify({ ncryptsec: nc, qr: await QRCode.toString(nc, { type: 'svg', margin: 2 }), email: this.email ?? '' }));
-      } catch (e) { return send(400, 'application/json', JSON.stringify({ error: e instanceof ToolError ? e.message : 'failed' })); }
+        const j = JSON.parse(body) as { password?: unknown; saved?: unknown; sent?: unknown };
+        if (path.endsWith('/confirm')) { this.confirmBackup(j.sent === true); return send(200, 'application/json', '{"ok":true}'); }
+        return send(200, 'application/json', JSON.stringify(await this.backup(String(j.password ?? ''), j.saved === true)));
+      } catch (e) { return send(400, 'application/json', JSON.stringify({ error: e instanceof ToolError ? e.message : 'Something went wrong. Please try again.' })); }
     }
     if (path === `/${token}/backup`) return send(200, 'text/html; charset=utf-8', BACKUP_HTML);
     if (path === `/${token}/`) {
@@ -186,7 +218,7 @@ export class Connector {
   close() { this.proc?.kill(); this.page?.server.close(); }
 }
 
-export const publicState = (s: State) => s.state === 'waiting' ? { state: s.state } : s.state === 'failed' ? { state: s.state, code: s.code } : s;
+export const publicState = (s: State) => s.state === 'waiting' || s.state === 'backup' ? { state: s.state } : s.state === 'failed' ? { state: s.state, code: s.code } : s;
 export const qrPng = (uri: string) => QRCode.toBuffer(uri, { type: 'png', margin: 2, scale: 6, errorCorrectionLevel: 'L' }).then((b) => b.toString('base64'));
 export const qrText = (uri: string) => QRCode.toString(uri, { type: 'utf8', margin: 2, errorCorrectionLevel: 'L' });
 
@@ -194,21 +226,28 @@ const STYLE = '<meta name="viewport" content="width=device-width,initial-scale=1
 const pageHtml = (svg: string) => `<!doctype html><title>Connect to ngit</title>${STYLE}
 <h1 id=h>${svg ? 'Open your signer app and scan this' : 'Connect to ngit'}</h1>${svg}<p id=s></p>
 <script>setInterval(async()=>{const s=await (await fetch('status')).json();if(s.state==='connected'){document.getElementById('h').textContent='\\u2713 Connected';document.querySelector('svg')?.remove();document.getElementById('s').textContent='Signed in as '+(s.name||s.npub)+'. You can go back to your chat.'}},1500)</script>`;
-// The one off-chat step, and only for people who asked for a backup. The encrypted key is shown
-// here, in their browser, and nowhere else.
-const BACKUP_HTML = `<!doctype html><title>Back up your Nostr key</title>${STYLE}
-<h1>Back up your Nostr key</h1>
-<form id=f><p>Choose a password. With it and this backup you can always get your account back.</p>
-<p><input id=p type=password autocomplete=new-password placeholder=Password minlength=8 required> <input id=q type=password autocomplete=new-password placeholder="Same again" required></p>
-<p><button>Make my backup</button></p><p id=e style=color:#b00></p></form>
-<div id=d hidden><p>✓ Your backup is ready. Keep it somewhere safe.</p><div id=qr></div>
-<p><textarea id=t readonly rows=4 style=width:100%></textarea></p>
-<p><button id=c>Copy</button> <a id=dl download=nostr-key-backup.txt>Download</a> <a id=m hidden>Email it to me</a></p>
-<p><small>Moving to your phone? In Amber or nsec.app choose import, scan this code and type your password.</small></p></div>
-<script>const $=(i)=>document.getElementById(i);
-$('f').onsubmit=async(ev)=>{ev.preventDefault();if($('p').value!==$('q').value){$('e').textContent='The passwords are different.';return}
-$('e').textContent='Encrypting…';const r=await (await fetch('backup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:$('p').value})})).json();
-if(r.error){$('e').textContent=r.error;return}$('p').value=$('q').value='';$('f').hidden=true;$('d').hidden=false;$('t').value=r.ncryptsec;$('qr').innerHTML=r.qr;
-const body='Your Nostr key backup (encrypted with your password):\\n\\n'+r.ncryptsec+'\\n\\nTo restore it, import it into a Nostr signer app such as Amber or nsec.app.';
-$('dl').href='data:text/plain;charset=utf-8,'+encodeURIComponent(body);$('c').onclick=()=>navigator.clipboard.writeText(r.ncryptsec);
-if(r.email){$('m').hidden=false;$('m').href='mailto:'+encodeURIComponent(r.email)+'?subject='+encodeURIComponent('My Nostr key backup')+'&body='+encodeURIComponent(body)}}</script>`;
+// The one off-chat step, and mandatory for newcomers. The passphrase goes to 127.0.0.1 only;
+// the encrypted key is shown here, in their browser, and nowhere else.
+const BACKUP_HTML = `<!doctype html><title>Protect your Nostr account</title>${STYLE}
+<h1>Protect your account</h1>
+<form id=f><p>Your key stays on this computer. Choose a passphrase to lock your backup, then email the backup to yourself.</p>
+<p><input id=p type=password autocomplete=new-password placeholder=Passphrase minlength=12 required> <input id=q type=password autocomplete=new-password placeholder="Same again" required></p>
+<p><small>At least 12 characters. A few random words work well.</small></p>
+<p><b>If you lose this passphrase, nobody, including us, can recover your account.</b></p>
+<p><label><input id=k type=checkbox> I saved my passphrase somewhere safe</label></p>
+<p><button id=b disabled>Continue</button></p><p id=e style=color:#b00></p></form>
+<div id=d hidden><h2>✓ Your backup is ready</h2><p>Send it to yourself so you can always get back in.</p>
+<p><a id=m><button type=button>Open my email app</button></a></p>
+<p><textarea id=t readonly rows=3 style=width:100%></textarea><br><small>No email app? Copy this, or <a id=dl download=nostr-key-backup.txt>download it as a file</a>.</small></p>
+<p><label><input id=s type=checkbox> I sent it, and I can see it in my inbox or sent folder</label></p>
+<p><button id=c disabled>Finish</button></p><p id=e2 style=color:#b00></p></div>
+<div id=z hidden><h2>✓ All done</h2><p>Go back to your chat.</p></div>
+<script>const $=(i)=>document.getElementById(i);const post=(u,o)=>fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)}).then((r)=>r.json());
+const ok=()=>{$('b').disabled=!$('k').checked};$('k').onchange=ok;$('s').onchange=()=>{$('c').disabled=!$('s').checked};
+$('f').onsubmit=async(ev)=>{ev.preventDefault();if($('p').value!==$('q').value){$('e').textContent='The two passphrases are different.';return}
+$('b').disabled=true;$('e').textContent='Creating your account…';const r=await post('backup',{password:$('p').value,saved:$('k').checked});
+if(r.error){$('e').textContent=r.error;ok();return}$('p').value=$('q').value='';$('f').hidden=true;$('d').hidden=false;$('t').value=r.ncryptsec;
+const body='Your Nostr npub:\\n'+r.npub+'\\n\\nYour encrypted Nostr key:\\n'+r.ncryptsec+'\\n\\nRemember to save your passphrase in a safe place! If you lose it, nobody can recover your account.\\n\\nTo use this key, import it into a Nostr signer app such as Amber or nsec.app and type your passphrase.';
+$('m').href='mailto:'+encodeURIComponent(r.email||'').replace('%40','@')+'?subject='+encodeURIComponent('Your Nostr account')+'&body='+encodeURIComponent(body);
+$('dl').href='data:text/plain;charset=utf-8,'+encodeURIComponent(r.npub+'\\n\\n'+r.ncryptsec+'\\n')};
+$('c').onclick=async()=>{const r=await post('confirm',{sent:$('s').checked});if(r.error){$('e2').textContent=r.error;return}$('d').hidden=true;$('z').hidden=false};</script>`;

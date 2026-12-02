@@ -95,6 +95,19 @@ console.error('${nsec}'); process.exit(1);
       for (const a of [{ name }, { name, email }, { name, email, restart: true }, { backup: true }, {}, { confirm: true }, { bunker: name }]) {
         const r = await s.client.callTool({ name: 'ngit_connect', arguments: a }); out.push(JSON.stringify(r));
       }
+      if (!remote) { // and the page: whatever ngit leaks, its responses carry only the ncryptsec
+        const res = await s.client.callTool({ name: 'ngit_connect', arguments: { name: 'Ada', email: 'a@b.co', restart: true } }) as { content?: Array<{ text?: string }> };
+        const st = res.content?.[0]?.text ?? '';
+        const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(st)?.[1];
+        if (page) {
+          for (const route of ['backup', 'confirm']) {
+            const body = route === 'backup' ? { password: 'correct horse battery', saved: true } : { sent: true };
+            const t = await (await fetch(page + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).text();
+            expect(t).not.toContain(nsec); expect(t).not.toContain(hexsk); expect(t).not.toMatch(/nsec1[02-9ac-hj-np-z]{20}/);
+          }
+        }
+        out.push(JSON.stringify(st));
+      }
       const all = out.join('\n');
       expect(all).not.toContain(nsec); expect(all).not.toContain(hexsk); expect(all).not.toMatch(/nsec1[02-9ac-hj-np-z]{20}/);
       await s.close();
@@ -135,17 +148,21 @@ process.exit(1);
     chmodSync(bin, 0o755);
     const s = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
     const q = await s.call('ngit_connect', { name: 'Ada' });
-    expect(q.json).toMatchObject({ state: 'question', say: 'Email for your backup? (optional)' });
-    expect(q.json.next).toBe('Call ngit_connect with email=<their answer>, or email="" if they skip.');
-    const done = await s.call('ngit_connect', { email: 'skip' });
-    expect(done.json.say).toMatch(/^✓ You're on Nostr as Ada \(/);
+    expect(q.json).toMatchObject({ state: 'question', say: 'Email for your backup?' });
+    expect(q.json.next).toBe('Call ngit_connect with email=<their answer>.');
+    for (const e of ['skip', '']) expect((await s.call('ngit_connect', { email: e })).json.say).toMatch(/^I need your email: /); // mandatory: no skip
+    expect((await s.call('ngit_connect', { email: 'x' })).json.say).toBe('That email doesn\'t look right. Try again.');
+    const { existsSync } = await import('node:fs');
+    const done = await s.call('ngit_connect', { email: 'ada@example.org' });
+    expect(done.json.state).toBe('backup'); expect(existsSync(made)).toBe(false); // nothing is created until the passphrase
+    expect(done.json.say).toMatch(/^Almost there\. Open http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/backup and choose a passphrase\.$/);
     await s.close();
 
     const { rmSync } = await import('node:fs'); rmSync(made, { force: true });
     const s2 = await mcp(testConfig([], { NGIT_MCP_NGIT_BIN: bin }), run as never, new FakeNet());
     await s2.call('ngit_connect', { name: 'Ada' });
     await s2.call('ngit_connect', { name: 'Eve' });
-    expect((await s2.call('ngit_connect', { email: '' })).json.say).toMatch(/^✓ You're on Nostr as Eve \(/);
+    expect((await s2.call('ngit_connect', { email: 'eve@example.org' })).json.state).toBe('backup'); // uses the latest name
     await s2.close();
 
     rmSync(made, { force: true });
@@ -155,4 +172,25 @@ process.exit(1);
     expect((await s3.call('ngit_connect', { email: '' })).json.say).toBe('What should people call you?');
     await s3.close();
   }, 30_000);
+});
+
+describe('mandatory backup rules (unit)', () => {
+  it('passphrase: >=12 chars, <=256, not all one repeated char; NFKC-normalised; names that look like keys are refused', async () => {
+    const { Connector } = await import('../src/connect.js');
+    for (const bad of ['', 'short', 'aaaaaaaaaaaaaaaa', 'abababababab', 'x'.repeat(300)]) expect(() => Connector.checkPassphrase(bad)).toThrow();
+    expect(Connector.checkPassphrase('correct horse battery')).toBe('correct horse battery');
+    expect(Connector.checkPassphrase('ｃｏｒｒｅｃｔ ｈｏｒｓｅ ｂａｔｔ')).toBe('correct horse batt'); // full-width -> ASCII, same as nstart
+    fc.assert(fc.property(fc.string({ maxLength: 11 }), (p) => { expect(() => Connector.checkPassphrase(p)).toThrow(); }), { numRuns: 100 });
+  });
+  it('writing cannot be unlocked without a backup: confirmBackup needs a begun wizard, a produced backup, and sent=true', async () => {
+    const { Connector } = await import('../src/connect.js');
+    const { parseConfig } = await import('../src/config.js');
+    let unlocked = 0;
+    const c = new Connector({ ...parseConfig([], {}), localPage: false } as never, (async () => ({ code: 1, stdout: '', stderr: '', timedOut: false })) as never, () => { unlocked++; });
+    expect(() => c.confirmBackup(true)).toThrow();      // idle
+    c.begin('Ada', 'a@b.co');
+    expect(() => c.confirmBackup(true)).toThrow();      // no account/backup yet
+    expect(unlocked).toBe(0);
+    await expect(c.backup('correct horse battery', false)).rejects.toThrow(/tick the box/);
+  });
 });

@@ -1,41 +1,38 @@
 
 === expert, QR
-  [106 ms] agent → user: "Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here." + QR image
+  [95 ms] agent → user: "Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here." + QR image
   user: scans the QR, taps approve
-  [324 ms] agent → user: "✓ Connected as npub1leq9z…t7ck. Nothing is posted until you approve it. Not you? Say \"switch account\"."
-  → 2 tool calls, 38 words shown, 325 ms
+  [311 ms] agent → user: "✓ Connected as npub1zmrzh…sqdk. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 2 tool calls, 38 words shown, 312 ms
 
 === expert, signer asleep
-  [46 ms] agent → user: "Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here." + QR image
+  [47 ms] agent → user: "Open your Nostr signer app and scan this.\nNew to Nostr? Just tell me your name and I'll set you up here." + QR image
   user: scans, but the signer app is asleep (request lost)
   user: opens the app, scans again
-  [3263 ms] agent → user: "✓ Connected as npub15axsm…reeh. Nothing is posted until you approve it. Not you? Say \"switch account\"."
-  → 3 tool calls, 38 words shown, 3263 ms
+  [3268 ms] agent → user: "✓ Connected as npub169jgm…l24m. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 3 tool calls, 38 words shown, 3268 ms
 
 === expert, pastes a bunker link
   user: "here is my bunker link"
-  [94 ms] agent → user: "✓ Connected as npub14t9k7…y9gn. Nothing is posted until you approve it. Not you? Say \"switch account\"."
-  → 1 tool calls, 16 words shown, 94 ms
+  [78 ms] agent → user: "✓ Connected as npub1kmsgz…2aq0. Nothing is posted until you approve it. Not you? Say \"switch account\"."
+  → 1 tool calls, 16 words shown, 78 ms
 
-=== newcomer, with email
+=== newcomer (email and backup are mandatory)
   user: "I'm new, call me Ada"
-  [1 ms] agent → user: "Email for your backup? (optional)"
-  user: "ada@example.org"
-  [65 ms] agent → user: "Last step: open <link> and choose a backup password.\n✓ You're on Nostr as Ada (npub1px5kw…j8f4). Nothing is posted until you approve it."
-  user: opens the page, types a password twice, clicks "Make my backup", then Download / Email it to me
-  → 2 tool calls, 28 words shown, 65 ms
-
-=== newcomer, skips email
-  user: "new here, I'm Bob"
-  [1 ms] agent → user: "Email for your backup? (optional)"
+  [2 ms] agent → user: "Email for your backup?"
   user: "skip"
-  [62 ms] agent → user: "✓ You're on Nostr as Bob (npub1lmw52…9fd5). Nothing is posted until you approve it."
-  → 2 tool calls, 19 words shown, 62 ms
+  [2 ms] agent → user: "I need your email: your encrypted backup goes there, and it's the only way back in if you lose this device. What is it?"
+  user: "ada@example.org"
+  [18 ms] agent → user: "Almost there. Open <link> and choose a passphrase."
+  user: opens the page, types a passphrase twice, ticks "I saved my passphrase", clicks Continue, then "Open my email app"
+  user: sends the mail, ticks "I sent it, and I can see it in my inbox or sent folder", clicks Finish
+  [535 ms] agent → user: "✓ You're on Nostr as Ada (npub1m954h…nqgu). Your encrypted backup is in your email. Nothing is posted until you approve it."
+  → 4 tool calls, 57 words shown, 536 ms
 
 === newcomer on a hosted agent (--no-local-page)
   user: "I'm new, I'm Cleo"
-  [57 ms] agent → user: "✓ You're on Nostr as Cleo (npub1p6et6…fm72). Nothing is posted until you approve it.\nYour key is kept on the machine running me, not in this chat."
-  → 1 tool calls, 27 words shown, 57 ms
+  [1 ms] agent → user: "I can't set up a new account from here: the backup step needs a page on your own computer. Create an account in a signer app such as Amber or nsec.app, then scan the code."
+  → 1 tool calls, 35 words shown, 1 ms
 
 === someone pastes an nsec
   [1 ms] agent → user: "That looks like a private key. Never share it, not even with me. Use a signer app instead."

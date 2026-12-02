@@ -37,11 +37,15 @@ async function session(title: string, extra: string[] = []) {
   await s.call({ wait_s: 3 }); console.log('  user: opens the app, scans again'); sig.wake(); await sig.scan(r.pairing_code); await s.call({ wait_s: 50 }); s.done(); sig.close(); }
 { const s = await session('expert, pastes a bunker link'); const sig = fakeSigner({ mode: 'promenade' });
   console.log('  user: "here is my bunker link"'); await s.call({ bunker: await sig.bunker(relay.url) }); s.done(); sig.close(); }
-{ const s = await session('newcomer, with email'); console.log('  user: "I\'m new, call me Ada"');
-  await s.call({ name: 'Ada' }); console.log('  user: "ada@example.org"'); await s.call({ name: 'Ada', email: 'ada@example.org' });
-  console.log('  user: opens the page, types a password twice, clicks "Make my backup", then Download / Email it to me'); s.done(); }
-{ const s = await session('newcomer, skips email'); console.log('  user: "new here, I\'m Bob"');
-  await s.call({ name: 'Bob' }); console.log('  user: "skip"'); await s.call({ name: 'Bob', email: '' }); s.done(); }
+{ const s = await session('newcomer (email and backup are mandatory)'); console.log('  user: "I\'m new, call me Ada"');
+  await s.call({ name: 'Ada' }); console.log('  user: "skip"'); await s.call({ email: 'skip' });
+  console.log('  user: "ada@example.org"'); const r = await s.call({ email: 'ada@example.org' });
+  const page = /(http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/)backup/.exec(r.say)![1]!;
+  console.log('  user: opens the page, types a passphrase twice, ticks "I saved my passphrase", clicks Continue, then "Open my email app"');
+  const post = (route: string, body: object) => fetch(page + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  await post('backup', { password: 'correct horse battery', saved: true });
+  console.log('  user: sends the mail, ticks "I sent it, and I can see it in my inbox or sent folder", clicks Finish');
+  const polling = s.call({ wait_s: 50 }); await post('confirm', { sent: true }); await polling; s.done(); }
 { const s = await session('newcomer on a hosted agent (--no-local-page)', ['--no-local-page']); console.log('  user: "I\'m new, I\'m Cleo"');
   await s.call({ name: 'Cleo' }); s.done(); }
 { const s = await session('someone pastes an nsec');

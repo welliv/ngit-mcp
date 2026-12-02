@@ -17,7 +17,7 @@ issues and comments are signed events on relays. `ngit-mcp` connects that world 
 | | |
 |---|---|
 | ⚡ **Fast** | Repeat reads take about **0.2 ms** instead of about 560 ms, and stay fresh via a live relay subscription. With `--warm`, the first read is instant too. |
-| 👋 **Connect in the chat** | Ask for a write and you get one message: a QR for your signer app, or "just tell me your name". New to Nostr? Two questions (your name, an optional backup email) and you have an account, made on this machine, with the key never shown to the AI. There's no terminal and no config. See [ONBOARDING.md](ONBOARDING.md). |
+| 👋 **Connect in the chat** | Ask for a write and you get one message: a QR for your signer app, or "just tell me your name". New to Nostr? Two questions (your name and your email), then one local page where you lock an encrypted backup with a passphrase and email it to yourself from your own mail app. The account is made on this machine, the key is never shown to the AI, and nothing is finished until the backup is in your inbox. There's no terminal and no config. See [ONBOARDING.md](ONBOARDING.md). |
 | 🔒 **Can't post until you connect** | Signing tools stay off until you pair a signer in this session, which is a physical act on your own device. Reads need no setup and run in a private, keyless home that cannot reach a signer. |
 | 🧾 **Plan → approve → commit** | Every write is a plan with an exact preview and a token. The token is a hash of the exact command, so what you approved is exactly what runs. |
 | 🔁 **Never posts twice** | Before any retry it checks the relays for the event. If the relays can't be reached, it refuses instead of guessing. |
@@ -54,9 +54,10 @@ assistant calls `ngit_connect` and shows you this:
 > New to Nostr? Just tell me your name and I'll set you up here.
 > ‹QR›
 
-Scan it and approve, and you get "✓ Connected as you". Or tell it your name: it asks one more
-question ("Email for your backup? (optional)") and ends with "✓ You're on Nostr as Ada
-(npub…). Nothing is posted until you approve it."  From then on every
+Scan it and approve, and you get "✓ Connected as you". Or tell it your name: it asks for your email
+("Email for your backup?", which can't be skipped), points you to a local page to choose a
+passphrase and email yourself the encrypted key, and ends with "✓ You're on Nostr as Ada
+(npub…). Your encrypted backup is in your email. Nothing is posted until you approve it."  From then on every
 write is shown to you as a plan first, and your signer app asks before signing. The full
 script and every failure case are in [ONBOARDING.md](ONBOARDING.md).
 
@@ -67,7 +68,7 @@ Optional flags:
 | `--allow-signing` | Enables `ngit_plan` and `ngit_commit` from the start for the ngit account that is already logged in, with no pairing needed. |
 | `--read-only` | No writing at all: removes `ngit_connect` and the signing tools. Always wins. |
 | `--secret-storage <auto\|file\|git-config>` | Passed to `ngit account login`. Without an OS keychain the assistant asks before falling back to `git-config`. |
-| `--no-local-page` | For servers that don't run on your computer: no `127.0.0.1` pairing or backup page. The QR still works, and newcomers are told their key is kept on that machine. |
+| `--no-local-page` | For servers that don't run on your computer: no `127.0.0.1` pairing or backup page. The QR still works. Newcomer account creation is refused (the mandatory backup needs the page) and they are pointed to a signer app. |
 | `--signer-relay <url>` | Override the pairing relays. |
 | `--warm <repo>` | Preloads a repo at startup, so the first call is instant. |
 | `--lockdown` | Hides text from people who are not maintainers or in `--allow-npub`. |
@@ -85,7 +86,7 @@ Optional flags:
 | `ngit_get` | One PR or issue with its comment thread (PRs include CI) |
 | `ngit_pr_diff` | Diffstat and unified diff of a PR, fetched straight from its git servers |
 | `ngit_activity` | New PRs, issues, comments, status changes and updates since a time (live) |
-| `ngit_connect` | Connects your identity. It returns the QR (as an image and as text) and waits with `wait_s`, or takes a pasted `bunker://` link, or creates a new account from `name` (+ `email`) with `ngit account create`. `backup` points to the local backup page. Refuses anything that looks like a private key. |
+| `ngit_connect` | Connects your identity. It returns the QR (as an image and as text) and waits with `wait_s`, or takes a pasted `bunker://` link, or starts a newcomer account from `name` + `email` (both required; the local page then creates it and makes the backup). `backup` points to the page for a fresh backup. Refuses anything that looks like a private key. |
 | `ngit_plan` | *(signing)* Builds an exact plan and token for pr_open, pr_update, comment, issue_create, status, label or merge. Publishes nothing. |
 | `ngit_commit` | *(signing)* Runs a plan by token. Your signer app asks you to approve. Call it again with the same token to check progress; it never publishes twice. |
 
@@ -135,7 +136,7 @@ changes. Raw numbers are in `bench/` (`npm run bench`).
 ## Tests
 
 ```bash
-npm test               # 60 tests (25 property suites, a 5,040-run model check of the
+npm test               # 62 tests (25 property suites, a 5,040-run model check of the
                        # signing protocol, the real server process); fakes, no network (≈55 s)
 ./test/e2e/run.sh      # 28 tests: real ngit + git-remote-nostr + real signatures with a
                        # throwaway key, against a local relay AND a local GRASP server
@@ -146,22 +147,22 @@ npm test               # 60 tests (25 property suites, a 5,040-run model check o
 The onboarding e2e pairs real ngit with a scripted NIP-46 signer (throwaway keys) in these
 modes: ok, asleep, never answers, rejects, no keychain, already logged in, and a
 pasted promenade-style bunker followed by a signed issue through it. It also runs the
-newcomer wizard (with and without email, and hosted) using real `ngit account create` against
+newcomer wizard (mandatory email, passphrase rules, abandon-and-resume, and hosted refusal) using real `ngit account create` against
 a local relay. That covers the backup page (its ncryptsec decrypts to the exact key ngit
-stores) and a signed issue with the new key, and it checks every byte of tool output for the
+stores, with log_n 16 and ksb 0x02; nothing unlocks before the email is confirmed) and a signed issue with the new key, and it checks every byte of tool output for the
 key.
 
 The e2e covers the whole PR lifecycle: open → diff → update (revision) → stale-plan refusal →
 comment → draft/ready → merge and publish. It also checks that a rogue push is rejected by the
 GRASP rules.
-`INVARIANTS.md` lists the 19 invariants, how each is proved or checked, and the 15 bugs that
+`INVARIANTS.md` lists the 20 invariants, how each is proved or checked, and the 15 bugs that
 the tests found. `LOOPS.md` is the build diary.
 
 ## Limitations
 
 - A cold read costs one ngit call (about 0.55–1.2 s). Use `--warm` for the repos you care about.
 - A key created in the chat signs without asking on a device; the approval is the plan step
-  in the chat. Move it to your phone (backup page) for a second factor. On a hosted agent the
+  in the chat. Import your emailed backup into a signer app for a second factor. On a hosted agent the
   key lives on the host. See ONBOARDING.md, limits.
 - The signer is whichever ngit account is active in your environment. The connector never
   holds keys, and it has only been tested with throwaway keys. It has not been tested with a
