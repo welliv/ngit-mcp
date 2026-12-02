@@ -25,7 +25,7 @@ export function assertText(s: string, max = 64_000): string {
 }
 
 export function assertLabel(s: string): string {
-  if (!/^[^\s,\0][^\0,]{0,63}$/.test(s)) throw new InputError(`invalid label: ${JSON.stringify(s)}`);
+  if (!/^[^\s,\0-][^\0,]{0,63}$/.test(s)) throw new InputError(`invalid label: ${JSON.stringify(s)}`);
   return s;
 }
 
@@ -68,9 +68,11 @@ export function containsSecret(s: string): boolean {
 export type Role = 'maintainer' | 'trusted' | 'other';
 const OPEN = '<untrusted';
 const CLOSE = '</untrusted>';
+/** Any '<' (or a look-alike) followed, after spaces/invisibles/'/', by "untrusted". */
+export const FENCE_LIKE = /[<\uff1c\u2039\u3008\ufe64]([\s\u200b-\u200d\u2060\ufeff/]*)(?=untrusted)/gi;
 /** Neutralise anything that could open or close our fence inside attacker text. */
 export function neutralise(s: string): string {
-  return s.replace(/<(\/?)\s*untrusted/gi, '<$1\u200Buntrusted');
+  return s.replace(FENCE_LIKE, '&lt;$1');
 }
 export function wrap(text: string, author: string, role: Role): string {
   return `${OPEN} author="${npubOf(author)}" role="${role}">${neutralise(text)}${CLOSE}`;
