@@ -74,6 +74,7 @@ describe('I6: attacker text is always fenced, including fields ngit may add late
 
 describe('I7: no secret ever reaches tool output (success or error paths)', () => {
   it('secrets injected into ngit stdout/stderr/errors never appear', async () => {
+    // Placeholder bech32 (all 'q') for redaction tests — not a real key.
     const secret = fc.constantFrom('nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhb5a9w', 'nbunksec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq', 'bunker://' + 'c'.repeat(64) + '?relay=wss://x&secret=hunter2', 'nostrconnect://' + 'd'.repeat(64) + '?secret=zz');
     await fc.assert(fc.asyncProperty(secret, fc.constantFrom('ok', 'err', 'list'), async (sec, mode) => {
       const net = new FakeNet(); net.seedRepo();

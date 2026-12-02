@@ -14,6 +14,7 @@ describe('onboarding', () => {
   it('refuses anything that looks like a private key, without ever running ngit', async () => {
     const c = new Connector(testConfig(), never as never, () => {});
     const sk = generateSecretKey();
+    // The ncryptsec below is the public NIP-49 test vector from nostr-tools, not a real user key.
     for (const s of [nip19.nsecEncode(sk), `  ${nip19.nsecEncode(sk)}\n`, Buffer.from(sk).toString('hex'), 'ncryptsec1qgg9947rlpvqu76pj5ecreduf9jxhselq2nae2kghhvd5g7dgjtcxfqtd67p9m0w57lspw8gsq6yphnm8623nsl8xn9j4jdzz84zm3frztj3z7s35vpzmqf6ksu8r89qk5z2zxfmu5gv8th8wclt0h4p']) {
       await expect(c.bunker(s)).rejects.toThrow(/Never share it/);
     }
