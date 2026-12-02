@@ -62,3 +62,38 @@ Bugs found by the e2e and fixed:
 Learned: whoami JSON is `accounts[{active,npub,signers[...]}]` + `socket{}`; `issue create
 --json` returns `{action:"created", id, url}`; ngit writes the *name* of the credential entry
 (not the key) to git config.
+
+## Loop 5 — speed
+- `ngit_pr_diff` is cached by (tip, base). Commits are content-addressed, so the entry never
+  goes stale. Warm time went from 18 ms to 1.4 ms.
+- `--warm` now also preloads the issue list. With it, the first call is 1–6 ms for repo, pr list
+  and issue list (bench/v3-warm.txt).
+- Fixed a misleading `_meta`: `ngit_repo` fetched trust before its own read, so a cold call
+  reported `cache: memory`. Trust now joins the tool's own in-flight fetch (single-flight).
+- Final numbers (bench/v3.txt) against the raw CLI (bench/baseline.txt):
+  - Warm p50 is 0.16–0.34 ms against ≈560 ms. That is ≈1,700–3,500× through a real stdio MCP
+    round trip.
+  - A cold read still equals ngit (0.55–1.1 s), because ngit stays authoritative by design.
+  - `fresh:true` costs the same as ngit.
+
+## Loop 6 — deletion
+- Merged `pr_list` and `issue_list` into `ngit_list {type}`, and `pr_get` and `issue_get` into
+  `ngit_get {type}`.
+- Deleted `ngit_ci_status`, because `pr view` already returns `ci`.
+- Deleted `ngit_whoami`, because the plan already names the signer.
+- Deleted `ngit_job`, because calling `ngit_commit` again with the same token reports progress
+  and cannot publish twice (I4/I5).
+- Removed the unused `--offline` path, `listArgs`, the defensive `findActiveNpub` (the real
+  shape is now known from the e2e), the duplicated `rootOf`/`subject` helpers, the jobs map and
+  dead exports.
+- Results:
+  - Tools: 12 → 7.
+  - Tool-schema bytes an agent reads each session: 8,952 → 6,655 with signing (−26%), and
+    4,911 → 3,171 read-only (−35%) (`bench/surface.ts`).
+  - Source LOC (non-blank, non-comment): v0.1 900. It peaked at 922 after the loop 2–4 safety
+    fixes and is now 886.
+- Honest verdict: "delete half" was not reached. The remaining code is the safety machinery
+  (fencing, redaction, reconcile, locks, isolated envs), and every piece of it is pinned by a
+  test that found a real bug. Squeezing lines further would mean code golf, not deletion.
+- Proof that nothing broke: all 40 unit tests (21 fast-check suites, the 4,032-run model
+  check) and all 8 real e2e tests pass after every cut.
