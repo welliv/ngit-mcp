@@ -118,8 +118,7 @@ export function classify(r: RunResult): Outcome {
   const status = typeof data === 'object' && data && !Array.isArray(data) ? (data as { command_status?: unknown }).command_status : undefined;
   if (r.timedOut) return { ok: false, error: { code: 'deadline_exceeded', message: 'command exceeded its deadline and was stopped' }, warnings: [...warnings] };
   if (r.code === 127 && /ENOENT/.test(r.stderr)) return { ok: false, error: { code: 'ngit_missing', message: 'ngit (or git) binary not found on PATH' }, warnings: [] };
-  if (r.code === 0 && status !== 'error' && data !== undefined) return { ok: true, data, warnings: [...warnings] };
-  if (r.code === 0 && data === undefined && status === undefined) return { ok: true, data: null, warnings: [...warnings] };
+  if (r.code === 0 && status !== 'error') return { ok: true, data: data ?? null, warnings: [...warnings] };
   let code: ErrorCode = 'ngit_error';
   for (const [re, c] of RULES) if (re.test(blob)) { code = c; break; }
   const message = (typeof data === 'object' && data && 'error' in data ? String((data as { error: unknown }).error) : text.slice(-5).join('\n')) || `exit ${r.code}`;

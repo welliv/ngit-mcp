@@ -163,3 +163,39 @@ Bugs found:
   - path, port, IP and userinfo tricks never fetched
 - `ngit_pr_diff` and `ngit_activity` moved onto the shared `read()` helper, which gives
   `activity` `fresh:true`.
+
+## Loop 9 — deletion, second honest swing, plus a review pass that found 3 real bugs
+Deletion:
+- The plan builders now share an `ngit(...args)` step helper and an `opt(k, v)` helper, and the
+  author is added once instead of in every branch.
+- `gitOutcome` was deleted; `classify` already handles git.
+- The impossible `null` branch in `untrusted()` and a redundant success branch in `classify`
+  were removed.
+- Generating schemas from `cli.json` was evaluated and rejected. That file is an input to the
+  ngit.dev docs build and does not ship with ngit. Generating from it means vendoring the schema
+  plus writing a generator, which is more code. And the parts that matter (previews, reconcile
+  keys, maintainer checks) can't be generated anyway.
+- LOC is 908. The new features (NIP-05, local-git opt-in, merge remote check, fetch queue) added
+  about 50 lines, and the cuts removed about 25.
+
+Bugs found in review, each with a test that fails on the old code:
+10. **merge pushed to `origin` blindly.** In a checkout whose `origin` is GitHub, an approved
+    merge would have pushed to GitHub. The plan now picks the push remote whose URL *is* this
+    repository (same owner and identifier), shows it in the preview, and refuses if there is
+    none. Merge is also in the model check now (5 actions × 1,008 = 5,040 executions), with
+    tests for resume (a failed push retries only the push) and non-maintainer refusal.
+11. **Concurrent `pr_diff` calls broke each other.** Concurrent partial-clone fetches into one
+    repo fail. Real git, 8 parallel fetches: 4 failed with
+    `could not lock config file .git/config`. Fetches are now queued per directory.
+    I14 (counterexample on the old code: `[2]`).
+12. **The server process crashed when ngit failed.** The read helper started `trust()` in
+    parallel and never handled its rejection when the tool's own fetch failed first. Node 24
+    kills the process on an unhandled rejection, so a cold `ngit_repo` during a relay outage
+    took the whole server down. The crash message also went to stderr unredacted.
+    - Fixed by handling the rejection, plus a redacting `unhandledRejection` handler as a last
+      line of defence.
+    - `test/process.test.ts` drives the real `dist/index.js` with an ngit that always fails.
+      On the old code it fails with "Not connected", meaning the process died.
+- Process note: since loop 6 vitest had been *reporting* these as "Unhandled Errors" while
+  every test passed. I only grepped the pass counts, not the exit code. Runs now check
+  `exit=0`.

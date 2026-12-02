@@ -14,18 +14,20 @@ function world(outcomes: SignOutcome[]) {
   const net = new FakeNet(); net.seedRepo();
   const root = net.sign(OWNER_SK, 1621, [['a', `30617:${nip19.decode(REPO.split('/')[2]!).data}:demo`], ['subject', 'bug']], 'it breaks');
   const cfg = testConfig(['--allow-signing']);
-  const fr = fakeRunner(net, { outcomes: [...outcomes] });
+  // The signer is a confirmed maintainer here, so merges are allowed.
+  const fr = fakeRunner(net, { outcomes: [...outcomes], reads: (sub) => sub === 'repo' ? { stdout: JSON.stringify({ confirmed_maintainers: [nip19.npubEncode(SIGNER)], name: 'demo' }) } : undefined });
   const reader = new Reader(cfg, fr.runner, net);
   const signer = new Signer(reader, fr.runner);
   return { net, root, cfg, fr, reader, signer };
 }
 const published = (net: FakeNet, kinds: number[]) => net.events.filter((e) => e.pubkey === SIGNER && kinds.includes(e.kind)).length;
 
-type A = 'comment' | 'issue_create' | 'status' | 'pr_open';
+type A = 'comment' | 'issue_create' | 'status' | 'pr_open' | 'merge';
 async function scenario(outcomes: SignOutcome[], ops: Op[], action: A) {
   const w = world(outcomes);
   const req: ActionInput = action === 'comment' ? { action, repo: REPO, on: 'issue', id: w.root.id, body: 'thanks, fixed' }
     : action === 'issue_create' ? { action, repo: REPO, subject: 'New bug', body: 'details' }
+    : action === 'merge' ? { action, repo: REPO, checkout: '/tmp', pr: w.root.id }
     : action === 'pr_open' ? { action, repo: REPO, checkout: '/tmp', base: 'main', subject: 'feat: x', description: 'why' }
     : { action, repo: REPO, on: 'issue', id: w.root.id, to: 'close' };
   const { token, plan } = await w.signer.plan(req);
@@ -50,9 +52,9 @@ function outSeqs(max: number): SignOutcome[][] {
 
 describe('model check: every (signer outcome sequence ≤2) × (commit schedule ≤3, incl. concurrent) — exhaustive', () => {
   const OUT = outSeqs(2), OPS = opSeqs(3);
-  for (const action of ['comment', 'issue_create', 'status', 'pr_open'] as const) {
+  for (const action of ['comment', 'issue_create', 'status', 'pr_open', 'merge'] as const) {
     it(`${action}: ${OUT.length * OPS.length} scenarios — I2 token-bound, I4 no auto-retry, I5 at most one publish`, async () => {
-      const kinds = action === 'comment' ? [1111] : action === 'issue_create' ? [1621] : action === 'pr_open' ? [1618] : [1632];
+      const kinds = action === 'comment' ? [1111] : action === 'issue_create' ? [1621] : action === 'pr_open' ? [1618] : action === 'merge' ? [1631] : [1632];
       for (const outs of OUT) for (const ops of OPS) {
         const { w, token, plan, calls } = await scenario(outs, ops, action);
         const ex = w.signer.executions;
@@ -170,5 +172,37 @@ describe('regressions found by the local GRASP e2e', () => {
     const w = world([]);
     const req: ActionInput = { action: 'comment', repo: REPO, on: 'issue', id: w.root.id, body: 'same' };
     expect((await w.signer.plan(req)).token).not.toBe((await w.signer.plan(req)).token);
+  });
+});
+
+describe('merge pushes to the remote that is this repository (found in review)', () => {
+  it('origin pointing elsewhere (e.g. GitHub) is never pushed to; the nostr remote is', async () => {
+    const w = world([]);
+    const fr = fakeRunner(w.net, { outcomes: [], remotes: `origin\thttps://github.com/me/demo.git (fetch)\norigin\thttps://github.com/me/demo.git (push)\nnostr\t${REPO} (fetch)\nnostr\t${REPO} (push)\n`,
+      reads: (sub) => sub === 'repo' ? { stdout: JSON.stringify({ confirmed_maintainers: [nip19.npubEncode(SIGNER)] }) } : undefined });
+    const signer = new Signer(new Reader(w.cfg, fr.runner, w.net), fr.runner);
+    const { plan } = await signer.plan({ action: 'merge', repo: REPO, checkout: '/tmp', pr: w.root.id });
+    expect(plan.steps[1]!.args).toEqual(['push', 'nostr', 'main']);
+  });
+  it('no remote for this repository: refused at plan time', async () => {
+    const w = world([]);
+    const fr = fakeRunner(w.net, { outcomes: [], remotes: 'origin\thttps://github.com/me/demo.git (push)\n',
+      reads: (sub) => sub === 'repo' ? { stdout: JSON.stringify({ confirmed_maintainers: [nip19.npubEncode(SIGNER)] }) } : undefined });
+    const signer = new Signer(new Reader(w.cfg, fr.runner, w.net), fr.runner);
+    await expect(signer.plan({ action: 'merge', repo: REPO, checkout: '/tmp', pr: w.root.id })).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+  it('non-maintainers cannot plan a merge', async () => {
+    const net = new FakeNet(); net.seedRepo();
+    const root = net.sign(OWNER_SK, 1618, [['subject', 'x']]);
+    const cfg = testConfig(['--allow-signing']); const fr = fakeRunner(net, { outcomes: [] });
+    const signer = new Signer(new Reader(cfg, fr.runner, net), fr.runner);
+    await expect(signer.plan({ action: 'merge', repo: REPO, checkout: '/tmp', pr: root.id })).rejects.toMatchObject({ code: 'not_maintainer' });
+  });
+  it('merge resumes: if the push fails after the local merge, a retry runs only the push', async () => {
+    const w = world(['timeout', 'ok']);
+    const { token } = await w.signer.plan({ action: 'merge', repo: REPO, checkout: '/tmp', pr: w.root.id });
+    expect((await w.signer.commit(token)).state).toBe('failed');
+    expect((await w.signer.commit(token)).state).toBe('done');
+    expect(w.signer.executions.map((e) => e.argv[0] === 'git' ? 'push' : e.argv.includes('merge') ? 'merge' : '?')).toEqual(['merge', 'push', 'push']);
   });
 });

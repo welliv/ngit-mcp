@@ -34,7 +34,7 @@ export function buildServer(cfg: Config, deps: { runner?: Runner; pool?: Pool; f
       ((a: Json & { repo: string }) => guard(async () => {
         // fn starts its own fetch first; trust then joins it (single-flight) or runs alongside.
         const r = await reader.ref(a.repo); let tp: Promise<Trust> | undefined; const t = () => (tp ??= reader.trust(r));
-        const res = fn(a, r, t); t(); return res;
+        const res = fn(a, r, t); t().catch(() => { /* fn reports its own errors; never leave this unhandled */ }); return res;
       })) as never);
   const meta = (m: Record<string, unknown>) => ({ _meta: m });
 

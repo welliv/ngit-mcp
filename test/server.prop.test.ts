@@ -89,3 +89,30 @@ describe('I7: no secret ever reaches tool output (success or error paths)', () =
     }), { numRuns: 60 });
   });
 });
+
+describe('I14 / regression: concurrent pr_diff never runs two git fetches in one repo (git: "could not lock config file")', () => {
+  it('any number of concurrent diffs of different PRs', async () => {
+    const { Reader } = await import('../src/reads.js');
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 8 }), async (n) => {
+      const net = new FakeNet(); net.seedRepo();
+      const prs = Array.from({ length: n }, (_, i) => net.sign(SIGNER_SK, 1618, [['a', `30617:${OWNER}:demo`], ['subject', `p${i}`], ['c', i.toString(16).padStart(40, '0')], ['clone', 'https://git.example/demo.git']]));
+      const active = new Map<string, number>(); let overlap = 0;
+      const runner = async (bin: string, args: readonly string[], o: { cwd: string }) => {
+        const res = (stdout = '', code = 0) => ({ code, stdout, stderr: '', timedOut: false, ms: 0 });
+        if (bin !== 'git') return fakeRunner(net, { outcomes: [] }).runner(bin, args, o as never);
+        if (args[0] === 'cat-file') return res('', 1);
+        if (args[0] === 'fetch') {
+          const k = active.get(o.cwd) ?? 0; if (k) overlap++;
+          active.set(o.cwd, k + 1); await new Promise((r) => setTimeout(r, 2)); active.set(o.cwd, (active.get(o.cwd) ?? 1) - 1);
+          return res();
+        }
+        return res(args[0] === 'merge-base' ? 'e'.repeat(40) : 'diff');
+      };
+      const reader = new Reader(testConfig(), runner as never, net);
+      const ref = await reader.ref(REPO);
+      await Promise.all(prs.map((p) => reader.prDiff(ref, p.id)));
+      expect(overlap).toBe(0);
+      reader.close();
+    }), { numRuns: 30 });
+  });
+});

@@ -58,6 +58,7 @@ export interface Script {
   head?: string;
   whoami?: unknown;
   delayMs?: number;
+  remotes?: string;               // `git remote -v` output
 }
 const opt = (args: readonly string[], name: string) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const done = (stdout: string, stderr = '', code = 0, timedOut = false): RunResult => ({ code, stdout, stderr, timedOut, ms: 1 });
@@ -75,6 +76,7 @@ export function fakeRunner(net: FakeNet, s: Script) {
       if (args[0] === 'log') return done(`${'b'.repeat(40)} feat: thing\n`);
       if (args[0] === 'diff') return done(' 1 file changed, 2 insertions(+)\n');
       if (args[0] === 'push') return outcome(args, true);
+      if (args[0] === 'remote') return done(s.remotes ?? `origin\t${REPO} (fetch)\norigin\t${REPO} (push)\n`);
       return done('');
     }
     const a = [...args];

@@ -118,7 +118,7 @@ export class Reader {
     for (const url of servers) {
       const have = await git(['cat-file', '-e', `${tip.tip}^{commit}`]);
       const f = have.code === 0 && (!base || (await git(['cat-file', '-e', `${base}^{commit}`])).code === 0) ? have
-        : await git(['fetch', '--quiet', '--no-tags', '--filter=blob:none', url, tip.tip, ...(base ? [base] : [])]);
+        : await this.serial(cwd, () => git(['fetch', '--quiet', '--no-tags', '--filter=blob:none', url, tip!.tip, ...(base ? [base] : [])]));
       if (f.code !== 0) { errors.push(`${url}: ${f.stderr.trim().slice(0, 200)}`); continue; }
       const mb = base ? (await git(['merge-base', base, tip.tip])).stdout.trim() || base : `${tip.tip}~1`;
       const stat = await git(['diff', '--stat', mb, tip.tip]);
@@ -132,6 +132,14 @@ export class Reader {
     throw new ToolError('git_server_unreachable', `could not fetch PR commits from any server: ${errors.join(' | ') || 'no https clone urls'}`, true);
   }
 
+  /** git fetch writes .git/config (promisor remote) and refs: concurrent fetches into one
+   * repo fail with "could not lock config file". One at a time per directory. */
+  private queues = new Map<string, Promise<unknown>>();
+  private serial<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+    const p = (this.queues.get(dir) ?? Promise.resolve()).then(fn, fn);
+    this.queues.set(dir, p.catch(() => {}));
+    return p;
+  }
   private diffs = new Map<string, { mb: string; stat: string; patch: string; url: string }>();
   close(): void { for (const p of this.indexes.values()) p.then((i) => i.close(), () => {}); this.pool?.close(); }
 }

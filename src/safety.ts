@@ -85,8 +85,7 @@ export function roleOf(author: string, t: Trust): Role {
   return t.maintainers.has(a) ? 'maintainer' : t.trusted.has(a) ? 'trusted' : 'other';
 }
 /** Wrap (or, in lockdown, hide) a piece of text written by `author`. */
-export function untrusted(text: string | null | undefined, author: string, t: Trust): string | null {
-  if (text == null) return null;
+export function untrusted(text: string, author: string, t: Trust): string {
   const role = roleOf(author, t);
   if (t.lockdown && role === 'other') return '[hidden by lockdown: author is not a maintainer or allow-listed]';
   return wrap(text, author, role);

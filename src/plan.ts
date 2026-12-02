@@ -5,7 +5,7 @@ import { nip19 } from 'nostr-tools';
 import { classify, signEnv, RETRYABLE, type Outcome } from './run.js';
 import { ToolError, type Reader, type Runner } from './reads.js';
 import { assertEventId, assertLabel, assertRev, assertText, hexId } from './safety.js';
-import { KIND, tag, rootOf } from './nostr.js';
+import { KIND, tag, rootOf, parseRepo } from './nostr.js';
 import type { RepoRef } from './nostr.js';
 import type { NEvent } from './cache.js';
 
@@ -75,75 +75,76 @@ export class Signer {
     const g = ['--repo', ref.url];
     // nonce: two identical requests are two plans (A→B→A status changes in one second must all run).
     const base = { v: 1 as const, nonce: randomBytes(8).toString('hex'), action: a.action, repo: ref.url, repo_key: ref.key, signer: who, created_at: Math.floor(this.now() / 1000) };
-    let steps: Step[], idem: Idem, preview: Record<string, unknown>, expect_head: string | undefined;
+    let steps: Step[], idem: Omit<Idem, 'author'>, preview: Record<string, unknown>, expect_head: string | undefined;
+    const ngit = (...args: string[]): Step[] => [{ bin: 'ngit', cwd, args: [...g, ...args, '--json'] }];
+    const opt = (k: string, v: string | undefined, max?: number) => (v === undefined ? [] : [`--${k}=${assertText(v, max)}`]);
     switch (a.action) {
       case 'pr_open': case 'pr_update': {
         assertRev(a.base);
         expect_head = await this.git(cwd, ['rev-parse', 'HEAD']);
         const commits = (await this.git(cwd, ['log', '--format=%H %s', `${a.base}..HEAD`])).split('\n').filter(Boolean);
         if (!commits.length) throw new ToolError('invalid_input', `no commits in ${a.base}..HEAD`);
-        const stat = await this.git(cwd, ['diff', '--shortstat', `${a.base}...HEAD`]);
+        const diffstat = await this.git(cwd, ['diff', '--shortstat', `${a.base}...HEAD`]);
         if (a.action === 'pr_open') {
-          steps = [{ bin: 'ngit', cwd, args: [...g, 'send', a.base, `--subject=${assertText(a.subject, 300)}`, `--description=${assertText(a.description)}`, ...(a.target_branch ? [`--target-branch=${assertRev(a.target_branch)}`] : []), '--defaults', '--json'] }];
-          idem = { kinds: [KIND.PR, KIND.PATCH], author: signerHex, subject: a.subject };
-          preview = { what: 'Open a pull request', title: a.subject, description: a.description, target_branch: a.target_branch ?? '(repository default)', commits, diffstat: stat };
+          steps = ngit('send', a.base, ...opt('subject', a.subject, 300), ...opt('description', a.description), ...(a.target_branch ? [`--target-branch=${assertRev(a.target_branch)}`] : []), '--defaults');
+          idem = { kinds: [KIND.PR, KIND.PATCH], subject: a.subject };
+          preview = { what: 'Open a pull request', title: a.subject, description: a.description, target_branch: a.target_branch ?? '(repository default)', commits, diffstat };
         } else {
           const pr = assertEventId(a.pr);
-          steps = [{ bin: 'ngit', cwd, args: [...g, 'send', a.base, `--in-reply-to=${pr}`, '--defaults', '--json'] }];
-          idem = { kinds: [KIND.PR_UPDATE, KIND.PR], author: signerHex, root: hexId(pr), tip: expect_head };
-          preview = { what: 'Update an existing pull request to a new tip', pr, new_tip: expect_head, commits, diffstat: stat };
+          steps = ngit('send', a.base, `--in-reply-to=${pr}`, '--defaults');
+          idem = { kinds: [KIND.PR_UPDATE, KIND.PR], root: hexId(pr), tip: expect_head };
+          preview = { what: 'Update an existing pull request to a new tip', pr, new_tip: expect_head, commits, diffstat };
         }
         break;
       }
       case 'comment': {
         const id = assertEventId(a.id);
-        steps = [{ bin: 'ngit', cwd, args: [...g, a.on, 'comment', id, `--body=${assertText(a.body)}`, ...(a.reply_to ? [`--reply-to=${assertEventId(a.reply_to)}`] : []), '--json'] }];
-        idem = { kinds: [KIND.COMMENT, 1], author: signerHex, root: hexId(id), content: a.body };
+        steps = ngit(a.on, 'comment', id, ...opt('body', a.body), ...(a.reply_to ? [`--reply-to=${assertEventId(a.reply_to)}`] : []));
+        idem = { kinds: [KIND.COMMENT, 1], root: hexId(id), content: a.body };
         preview = { what: `Comment on ${a.on}`, on: id, body: a.body, ...(a.reply_to ? { reply_to: a.reply_to } : {}) };
         break;
       }
       case 'issue_create': {
         const labels = (a.labels ?? []).map(assertLabel);
-        steps = [{ bin: 'ngit', cwd, args: [...g, 'issue', 'create', `--subject=${assertText(a.subject, 300)}`, `--body=${assertText(a.body)}`, ...labels.map((l) => `--label=${l}`), '--json'] }];
-        idem = { kinds: [KIND.ISSUE], author: signerHex, subject: a.subject };
+        steps = ngit('issue', 'create', ...opt('subject', a.subject, 300), ...opt('body', a.body), ...labels.map((l) => `--label=${l}`));
+        idem = { kinds: [KIND.ISSUE], subject: a.subject };
         preview = { what: 'Create an issue', title: a.subject, body: a.body, labels };
         break;
       }
       case 'status': {
         const id = assertEventId(a.id);
         if (!ALLOWED_TO[a.on].includes(a.to)) throw new ToolError('invalid_input', `${a.on} cannot be set to '${a.to}' (allowed: ${ALLOWED_TO[a.on].join(', ')})`);
-        steps = [{ bin: 'ngit', cwd, args: [...g, a.on, a.to, id, ...(a.reason ? [`--reason=${assertText(a.reason, 2000)}`] : []), '--json'] }];
-        idem = { kinds: [STATUS_KIND[a.to]!], author: signerHex, root: hexId(id) };
+        steps = ngit(a.on, a.to, id, ...opt('reason', a.reason, 2000));
+        idem = { kinds: [STATUS_KIND[a.to]!], root: hexId(id) };
         preview = { what: `Set ${a.on} status: ${a.to}`, on: id, ...(a.reason ? { reason: a.reason } : {}) };
         break;
       }
       case 'label': {
-        const id = assertEventId(a.id);
-        const labels = a.labels.map(assertLabel);
+        const id = assertEventId(a.id), labels = a.labels.map(assertLabel);
         if (!labels.length) throw new ToolError('invalid_input', 'no labels given');
-        steps = [{ bin: 'ngit', cwd, args: [...g, a.on, 'label', id, ...labels.map((l) => `--label=${l}`), '--json'] }];
-        idem = { kinds: [1985], author: signerHex, root: hexId(id) };
+        steps = ngit(a.on, 'label', id, ...labels.map((l) => `--label=${l}`));
+        idem = { kinds: [1985], root: hexId(id) };
         preview = { what: `Label ${a.on}`, on: id, labels };
         break;
       }
       case 'merge': {
         const pr = assertEventId(a.pr);
-        const trust = await this.reader.trust(ref);
-        if (!trust.maintainers.has(who)) throw new ToolError('not_maintainer', `${who} is not a confirmed maintainer of this repository`);
+        if (!(await this.reader.trust(ref)).maintainers.has(who)) throw new ToolError('not_maintainer', `${who} is not a confirmed maintainer of this repository`);
         const view = await this.reader.ngit(ref, 'pr view', [pr], true);
-        const target = String((view.out.data as { target_branch?: string } | undefined)?.target_branch ?? (await this.reader.index(ref)).defaultBranchTip()?.ref.replace(/^refs\/heads\//, '') ?? 'main');
-        assertRev(target);
+        const target = assertRev(String((view.out.data as { target_branch?: string } | undefined)?.target_branch ?? (await this.reader.index(ref)).defaultBranchTip()?.ref.replace(/^refs\/heads\//, '') ?? 'main'));
+        // Push to the remote that IS this repository — never blindly to `origin` (it may be GitHub).
+        const remote = (await this.git(cwd, ['remote', '-v'])).split('\n').map((l) => l.split(/\s+/)).find(([, url, kind]) => {
+          try { return kind === '(push)' && parseRepo(url!).key === ref.key; } catch { return false; }
+        })?.[0];
+        if (!remote) throw new ToolError('invalid_input', `no git remote in ${cwd} points at ${ref.url}; add one with \`git remote add nostr ${ref.url}\``);
         expect_head = await this.git(cwd, ['rev-parse', 'HEAD']);
-        steps = [
-          { bin: 'ngit', cwd, args: [...g, 'pr', 'merge', pr, '--json'] },
-          { bin: 'git', cwd, args: ['push', 'origin', target] },
-        ];
-        idem = { kinds: [KIND.APPLIED], author: signerHex, root: hexId(pr) };
-        preview = { what: 'Merge a PR (local no-ff merge commit), then publish the target branch and the applied status', pr, target_branch: target };
+        steps = [...ngit('pr', 'merge', pr), { bin: 'git', cwd, args: ['push', remote, target] }];
+        idem = { kinds: [KIND.APPLIED], root: hexId(pr) };
+        preview = { what: 'Merge a PR (local no-ff merge commit), then publish the target branch and the applied status', pr, target_branch: target, push_remote: remote };
         break;
       }
     }
-    const plan: Plan = { ...base, steps, idem, preview, ...(expect_head ? { expect_head, checkout: cwd } : {}) };
+    const plan: Plan = { ...base, steps, idem: { ...idem, author: signerHex }, preview, ...(expect_head ? { expect_head, checkout: cwd } : {}) };
     const token = tokenOf(plan);
     this.plans.set(token, plan);
     if (this.plans.size > 200) this.plans.delete(this.plans.keys().next().value!);
@@ -203,7 +204,7 @@ export class Signer {
           const s = p.steps[i]!;
           this.executions.push({ token, argv: [s.bin, ...s.args] });
           const r = await this.runner(s.bin === 'ngit' ? this.reader.cfg.ngitBin : this.reader.cfg.gitBin, s.args, { cwd: s.cwd, env: this.env(), timeoutMs: this.reader.cfg.signDeadlineMs });
-          const o = s.bin === 'git' ? gitOutcome(r) : classify(r);
+          const o = classify(r);
           job.outcomes.push(o); job.warnings.push(...o.warnings);
           if (!o.ok) { job.state = 'failed'; job.error = { code: o.error!.code, message: o.error!.message, retryable: RETRYABLE.has(o.error!.code) }; return; }
           this.stepDone.set(token, i + 1);
@@ -232,8 +233,3 @@ export class Signer {
   }
 }
 
-function gitOutcome(r: { code: number | null; stderr: string; timedOut: boolean }): Outcome {
-  const o = classify({ ...r, stdout: '', ms: 0 } as never);
-  if (r.code === 0 && !r.timedOut) return { ok: true, data: null, warnings: o.warnings };
-  return o.ok ? { ok: false, error: { code: 'git_server_rejected', message: r.stderr.slice(-1500) }, warnings: o.warnings } : o;
-}
